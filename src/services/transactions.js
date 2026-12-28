@@ -1,6 +1,7 @@
 import { dbGet, dbPut, dbDelete, dbGetTransactionsByMonth, dbGetTransactionsByItem } from '../db/database.js';
 import { getDolarCCL } from './dollar.js';
 import { generateId } from '../utils/helpers.js';
+import { findPossibleDuplicates } from './tx-helpers.js';
 
 /**
  * Aplica un delta sobre el monto de una línea de la cartera, EN LA MONEDA DE
@@ -87,6 +88,13 @@ export async function saveTransaction(txData) {
     // Cómo se pagó (efectivo, débito, tarjeta…). Independiente del rubro: sirve
     // para conciliar los consumos con tarjeta contra el pago del resumen.
     medioPago: txData.medioPago || prevTx?.medioPago || null,
+    // Ingresos: mes en que se hizo el trabajo que se está cobrando (puede ser
+    // anterior al mes del cobro). Sirve para medir cuánto rindió cada mes
+    // trabajado, aunque se cobre después. null = mismo mes del cobro.
+    periodo: txData.type === 'ingreso' ? (txData.periodo || null) : null,
+    // Proyecto o viaje al que pertenece (etiqueta transversal a las
+    // categorías: el gasto sigue contando en su rubro).
+    proyectoId: txData.proyectoId || null,
     carteraLink,
   };
 
@@ -102,8 +110,23 @@ export async function saveTransaction(txData) {
   }
 
   await recalculateItemReal(tx.mesId, tx.type, tx.categoryId, tx.itemId);
+  // Si al editar cambió de ítem o de mes, el ítem anterior también cambió.
+  if (prevTx && (prevTx.itemId !== tx.itemId || prevTx.mesId !== tx.mesId)) {
+    await recalculateItemReal(prevTx.mesId, prevTx.type, prevTx.categoryId, prevTx.itemId);
+  }
 
   return tx;
+}
+
+/**
+ * Posibles duplicados de una carga: mismo ítem, mismo monto, a ±3 días.
+ * @param {{id?:string, itemId:string, amount:number, date:string}} candidata
+ * @returns {Promise<Array>}
+ */
+export async function findDuplicatesFor(candidata) {
+  if (!candidata?.itemId) return [];
+  const txs = await dbGetTransactionsByItem(candidata.itemId);
+  return findPossibleDuplicates(txs, candidata);
 }
 
 /**
@@ -128,9 +151,18 @@ export async function deleteTransaction(tx) {
  * @param {string} itemId
  */
 async function recalculateItemReal(mesId, type, categoryId, itemId) {
-  // 1. Obtener todas las transacciones de este ítem
-  const txs = await dbGetTransactionsByItem(itemId);
-  const totalReal = txs.reduce((sum, t) => sum + t.amount, 0);
+  // 1. Obtener las transacciones de este ítem EN ESTE MES. Los ids de ítem
+  //    son únicos por mes, pero filtrar por mes evita que una transacción de
+  //    otro mes (p. ej. una restauración vieja con ids repetidos) infle el real.
+  //    Una transacción con otro mesId solo se excluye si SU mes tiene un ítem
+  //    con este mismo id (id repetido entre meses); si no, sigue contando acá
+  //    como antes, para no cambiar ningún real ya cargado.
+  const todas = await dbGetTransactionsByItem(itemId);
+  const txs = [];
+  for (const t of todas) {
+    if (t.mesId === mesId || !(await mesTieneItem(t.mesId, itemId))) txs.push(t);
+  }
+  const totalReal = txs.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
   // 2. Obtener el mes
   const monthData = await dbGet('months', mesId);
@@ -151,6 +183,15 @@ async function recalculateItemReal(mesId, type, categoryId, itemId) {
     itemToUpdate.real = totalReal;
     await dbPut('months', monthData);
   }
+}
+
+/** ¿El mes `mesId` tiene un ítem (ingreso o gasto) con este id? */
+async function mesTieneItem(mesId, itemId) {
+  if (!mesId) return false;
+  const m = await dbGet('months', mesId);
+  if (!m) return false;
+  if ((m.ingresos || []).some(i => i.id === itemId)) return true;
+  return Object.values(m.egresos || {}).some(c => (c?.items || []).some(i => i.id === itemId));
 }
 
 /**

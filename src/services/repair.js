@@ -62,6 +62,14 @@ export async function repairRealsFromTransactions() {
     }
   }
 
+  const itemIdsPorMes = new Map();
+  for (const m of monthById.values()) {
+    const ids = new Set();
+    for (const it of m.ingresos || []) ids.add(it.id);
+    for (const cat of Object.values(m.egresos || {})) for (const it of cat.items || []) ids.add(it.id);
+    itemIdsPorMes.set(m.id, ids);
+  }
+
   const dirtyMonths = new Set();
   let itemsCorregidos = 0;
   let huerfanasAdoptadas = 0;
@@ -113,8 +121,13 @@ export async function repairRealsFromTransactions() {
   // 2) Recalcular real = suma de transacciones (solo ítems que tienen alguna).
   for (const m of monthById.values()) {
     const fixItem = (item) => {
-      const its = txByItem.get(item.id);
-      if (!its || its.length === 0) return; // sin txs: no tocar (histórico Excel)
+      // Solo las transacciones de ESTE mes (mismo criterio que
+      // recalculateItemReal, para que ambos den siempre el mismo número).
+      // (una con otro mesId solo se excluye si su propio mes tiene un ítem
+      // con este mismo id).
+      const its = (txByItem.get(item.id) || []).filter(t =>
+        t.mesId === m.id || !(itemIdsPorMes.get(t.mesId)?.has(item.id)));
+      if (its.length === 0) return; // sin txs: no tocar (histórico Excel)
       const total = its.reduce((s, t) => s + (Number(t.amount) || 0), 0);
       if (Math.abs((Number(item.real) || 0) - total) > 0.005) {
         item.real = total;

@@ -245,6 +245,11 @@ export async function renderSettings() {
       <!-- Input file oculto -->
       <input type="file" id="file-input-json" accept=".json" style="display:none" />
       <input type="file" id="file-input-excel" accept=".xlsx,.xls" style="display:none" />
+
+      <!-- Versión instalada: para comprobar en el celular que llegó la última -->
+      <div class="text-muted" style="text-align:center;font-size:var(--font-size-xs);margin:var(--space-6) 0 var(--space-2)">
+        Versión ${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev'}
+      </div>
     </div>
   `;
   

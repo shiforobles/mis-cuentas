@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:demo": "vite build --mode demo",
+    "preview:demo": "vite preview --mode demo --outDir dist-demo"
   },
   "devDependencies": {
     "vite": "^8.0.12",

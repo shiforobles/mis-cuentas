@@ -7,7 +7,8 @@ import { openDB } from 'idb';
 import { CARTERA_DEFAULT } from '../utils/constants.js';
 import { deepClone } from '../utils/helpers.js';
 
-const DB_NAME = 'mis-cuentas-db';
+// La demo usa otra base (aunque se abra en el mismo navegador, nunca toca la real).
+const DB_NAME = import.meta.env?.VITE_DEMO ? 'mis-cuentas-demo' : 'mis-cuentas-db';
 // v5: fuerza recrear syncOutbox/syncMeta en bases que quedaron en v4 incompleta
 // (la versión había subido pero los stores no se habían creado).
 const DB_VERSION = 5;
