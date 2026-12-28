@@ -16,7 +16,8 @@ import { pendienteDeItem, defaultPeriodo, buildItemInfo } from '../services/tx-h
 import { getProyectos } from '../services/projects.js';
 import { monthRange, defaultDateForMonth, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
 import { formatARS, formatUSD, formatPercent, formatHours, parseNumber, parseHours } from '../utils/format.js';
-import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey } from '../utils/constants.js';
+import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey, parseMesKey } from '../utils/constants.js';
+import { copiarDesdeMes } from '../db/month-template.js';
 import { $, $$, createElement, debounce, generateId, showToast, clearElement, escapeHtml, confirmar } from '../utils/helpers.js';
 import { navigate } from '../router.js';
 
@@ -132,9 +133,25 @@ async function openCopyMonthModal() {
     id: 'copy-month-modal',
     className: 'modal fade-in',
   });
-  
-  const currentIdx = MESES.indexOf(currentMonth);
-  const defaultSource = currentIdx > 0 ? currentIdx - 1 : 11;
+
+  // Meses de origen posibles: los 24 anteriores a este (cruzando el año, así
+  // en enero 2027 aparece diciembre 2026) y los que siguen en el año. Solo los
+  // que existen; se marca cuáles tienen algo real cargado.
+  const claves = [
+    ...Array.from({ length: 24 }, (_, i) => shiftMesKey(currentMonthKey, -(i + 1))),
+    ...Array.from({ length: 11 - MESES.indexOf(currentMonth) }, (_, i) => shiftMesKey(currentMonthKey, i + 1)),
+  ];
+  const opciones = [];
+  for (const k of claves) {
+    const m = await dbGet('months', k);
+    if (!m) continue;
+    const conReal = calcTotalIngresos(m.ingresos, 'real') > 0 || calcTotalEgresos(m.egresos, 'real') > 0;
+    opciones.push({ k, conReal });
+  }
+  if (!opciones.length) { showToast('No hay otros meses cargados para copiar', 'info'); return; }
+  // Por defecto: el mes anterior (aunque sea del año pasado).
+  const porDefecto = opciones.find(o => o.k === shiftMesKey(currentMonthKey, -1))?.k || opciones[0].k;
+  const etiqueta = (k) => { const { mesId, año } = parseMesKey(k); return `${MESES_LABEL[MESES.indexOf(mesId)]} ${año}`; };
   
   modal.innerHTML = `
     <div class="modal__content" style="max-width:400px;width:95%">
@@ -146,24 +163,24 @@ async function openCopyMonthModal() {
         <div class="form-field" style="margin-bottom:var(--space-4)">
           <label class="form-field__label">Mes origen</label>
           <select class="form-field__input" id="copy-source-month">
-            ${MESES.map((m, i) => `<option value="${m}" ${i === defaultSource ? 'selected' : ''}>${MESES_LABEL[i]}</option>`).join('')}
+            ${opciones.map(o => `<option value="${o.k}" ${o.k === porDefecto ? 'selected' : ''}>${etiqueta(o.k)}${o.conReal ? '' : ' (sin reales)'}</option>`).join('')}
           </select>
         </div>
         <div class="form-field" style="margin-bottom:var(--space-4)">
           <label class="form-field__label">¿Qué copiar?</label>
           <div style="display:flex;flex-direction:column;gap:var(--space-2)">
             <label style="display:flex;align-items:center;gap:var(--space-2);cursor:pointer">
-              <input type="radio" name="copy-mode" value="structure" checked> Solo estructura (descripciones)
+              <input type="radio" name="copy-mode" value="reales" checked> Lo real de ese mes → proyectado de este mes
             </label>
             <label style="display:flex;align-items:center;gap:var(--space-2);cursor:pointer">
-              <input type="radio" name="copy-mode" value="projected"> Estructura + proyectados
+              <input type="radio" name="copy-mode" value="projected"> Ítems + proyectados
             </label>
             <label style="display:flex;align-items:center;gap:var(--space-2);cursor:pointer">
-              <input type="radio" name="copy-mode" value="reales"> Reales del origen → proyectado de este mes
+              <input type="radio" name="copy-mode" value="structure"> Solo los ítems (descripciones)
             </label>
           </div>
         </div>
-        <div class="form-field__hint" id="copy-mode-hint">Se agregarán los ítems que no existan. No se sobrescriben ítems existentes.</div>
+        <div class="form-field__hint" id="copy-mode-hint"></div>
       </div>
       <div class="modal__footer">
         <button class="btn btn--secondary" id="btn-cancel-copy">Cancelar</button>
@@ -178,20 +195,21 @@ async function openCopyMonthModal() {
   $('#btn-cancel-copy').addEventListener('click', () => modal.remove());
 
   // El hint cambia según el modo: el modo "reales" SÍ pisa proyectados.
-  modal.querySelectorAll('input[name="copy-mode"]').forEach(radio => {
-    radio.addEventListener('change', () => {
-      const hint = $('#copy-mode-hint');
-      if (!hint) return;
-      hint.textContent = radio.value === 'reales'
-        ? 'El proyectado de cada ítem de este mes se reemplaza por el REAL del mes origen (los ítems que falten se agregan). Los reales de este mes no se tocan.'
-        : 'Se agregarán los ítems que no existan. No se sobrescriben ítems existentes.';
-    });
-  });
+  const actualizarHint = () => {
+    const modo = document.querySelector('input[name="copy-mode"]:checked')?.value;
+    const hint = $('#copy-mode-hint');
+    if (!hint) return;
+    hint.textContent = modo === 'reales'
+      ? `El proyectado de cada ítem de ${etiqueta(currentMonthKey)} pasa a ser lo que realmente cobraste o gastaste en ${etiqueta($('#copy-source-month').value)}. Si un ítem no tuvo nada real, conserva su proyectado. Los que falten se agregan. Lo real de este mes no se toca.`
+      : 'Se agregan los ítems que no existan. No se cambia nada de los que ya están.';
+  };
+  modal.querySelectorAll('input[name="copy-mode"]').forEach(r => r.addEventListener('change', actualizarHint));
+  $('#copy-source-month').addEventListener('change', actualizarHint);
+  actualizarHint();
 
   $('#btn-confirm-copy').addEventListener('click', async () => {
-    const sourceMes = $('#copy-source-month').value;
+    const sourceKey = $('#copy-source-month').value;
     const mode = document.querySelector('input[name="copy-mode"]:checked').value;
-    const sourceKey = mesKey(sourceMes, currentAño);
     const sourceData = await dbGet('months', sourceKey);
 
     if (!sourceData) {
@@ -199,66 +217,14 @@ async function openCopyMonthModal() {
       return;
     }
 
-    let added = 0;
-    let updated = 0;
-    // Valor proyectado que corresponde copiar según el modo elegido.
-    const proyectadoDe = (srcItem) => {
-      if (mode === 'projected') return srcItem.proyectado || 0;
-      if (mode === 'reales') return srcItem.real || 0;
-      return 0;
-    };
-
-    // Copiar ingresos
-    for (const srcItem of sourceData.ingresos) {
-      const existing = monthData.ingresos.find(i => i.descripcion.toLowerCase() === srcItem.descripcion.toLowerCase());
-      if (existing) {
-        // Modo "reales": actualizar el proyectado del ítem ya existente.
-        if (mode === 'reales' && (srcItem.real || 0) > 0 && existing.proyectado !== srcItem.real) {
-          existing.proyectado = srcItem.real;
-          updated++;
-        }
-      } else {
-        monthData.ingresos.push({
-          id: generateId(),
-          descripcion: srcItem.descripcion,
-          proyectado: proyectadoDe(srcItem),
-          real: 0,
-          horasSemanales: srcItem.horasSemanales || '',
-          horasMensuales: srcItem.horasMensuales || '',
-          horasTotal: '',
-        });
-        added++;
-      }
-    }
-
-    // Copiar egresos
-    for (const [catId, catData] of Object.entries(sourceData.egresos)) {
-      if (!monthData.egresos[catId]) monthData.egresos[catId] = { items: [] };
-      for (const srcItem of (catData.items || [])) {
-        const existing = monthData.egresos[catId].items.find(i => i.descripcion.toLowerCase() === srcItem.descripcion.toLowerCase());
-        if (existing) {
-          if (mode === 'reales' && (srcItem.real || 0) > 0 && existing.proyectado !== srcItem.real) {
-            existing.proyectado = srcItem.real;
-            updated++;
-          }
-        } else {
-          monthData.egresos[catId].items.push({
-            id: generateId(),
-            descripcion: srcItem.descripcion,
-            proyectado: proyectadoDe(srcItem),
-            real: 0,
-          });
-          added++;
-        }
-      }
-    }
+    const { agregados, actualizados } = copiarDesdeMes(monthData, sourceData, mode, generateId);
 
     await saveMonthData();
     modal.remove();
     const parts = [];
-    if (added) parts.push(`${added} ítem(s) agregados`);
-    if (updated) parts.push(`${updated} proyectado(s) actualizados`);
-    showToast(`✓ ${parts.length ? parts.join(', ') : 'Sin cambios'} desde ${MESES_LABEL[MESES.indexOf(sourceMes)]}`, parts.length ? 'success' : 'info');
+    if (agregados) parts.push(`${agregados} ítem(s) agregados`);
+    if (actualizados) parts.push(`${actualizados} proyectado(s) actualizados`);
+    showToast(`✓ ${parts.length ? parts.join(', ') : 'Sin cambios'} desde ${etiqueta(sourceKey)}`, parts.length ? 'success' : 'info');
     renderMonthlyView(currentMonth); // Re-render
   });
 }
