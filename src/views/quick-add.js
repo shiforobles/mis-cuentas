@@ -16,9 +16,11 @@ import { saveTransaction, findDuplicatesFor } from '../services/transactions.js'
 import { calcTotalIngresos, calcTotalEgresos } from '../services/calculations.js';
 import { suggestItemsFromNote, defaultPeriodo, pendienteDeItem, buildItemInfo, normalizarTexto } from '../services/tx-helpers.js';
 import { getProyectos, proyectoParaFecha } from '../services/projects.js';
-import { formatARS, parseNumber } from '../utils/format.js';
+import { formatARS, formatUSD, parseNumber } from '../utils/format.js';
 import { mesKeyFromDate, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
-import { CATEGORIAS_EGRESO, MEDIOS_PAGO, MEDIO_PAGO_DEFAULT, CATEGORIAS_TRANSFERENCIA_IDS } from '../utils/constants.js';
+import { CATEGORIAS_EGRESO, MEDIOS_PAGO, MEDIO_PAGO_DEFAULT, CATEGORIAS_TRANSFERENCIA_IDS, esMedioTarjeta } from '../utils/constants.js';
+import { planCompraTarjeta, diaCierreDe } from '../services/tarjeta.js';
+import { guardarCompraTarjeta } from '../services/tarjeta-store.js';
 import { $, showToast, generateId, escapeHtml, confirmar, pedirTexto } from '../utils/helpers.js';
 
 let currentMonthKey = null; // mes donde se va a guardar (según la fecha elegida)
@@ -52,6 +54,10 @@ function estadoInicial(type = null) {
     proyectoTocado: false,
     medioPago: readUltimoMedioPago(), // cómo se pagó (separado del rubro)
     carteraLink: null, // { section, key } destino del aporte en la cartera
+    // Tarjeta de crédito: moneda del consumo, cuotas y si ya se pagó.
+    moneda: 'ARS',
+    cuotas: 1,
+    enElMomento: false,
   };
 }
 
@@ -175,6 +181,25 @@ export async function renderQuickAdd(query = {}) {
           </div>
         </div>
 
+        <!-- Tarjeta de crédito: moneda, cuotas, pagado en el momento -->
+        <div id="qa-tarjeta" style="display:none;margin-bottom:var(--space-4);padding:var(--space-3);border:1px solid var(--color-border);border-radius:12px">
+          <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:var(--space-2)">
+            <span style="font-size:var(--font-size-sm);font-weight:600;color:var(--color-text-secondary)">Moneda</span>
+            <button type="button" class="btn btn--secondary btn--sm qa-moneda-btn" data-moneda="ARS">$ Pesos</button>
+            <button type="button" class="btn btn--secondary btn--sm qa-moneda-btn" data-moneda="USD">US$ Dólares</button>
+          </div>
+          <div id="qa-cuotas-wrap" style="display:flex;gap:var(--space-2);align-items:center;margin-bottom:var(--space-2)">
+            <label for="qa-cuotas" style="font-size:var(--font-size-sm);font-weight:600;color:var(--color-text-secondary)">Cuotas</label>
+            <select id="qa-cuotas" class="form-field__input" style="width:auto">
+              ${[1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 24].map(n => `<option value="${n}">${n === 1 ? '1 pago' : n + ' cuotas'}</option>`).join('')}
+            </select>
+          </div>
+          <label style="display:flex;align-items:center;gap:var(--space-2);font-size:var(--font-size-sm);cursor:pointer">
+            <input type="checkbox" id="qa-en-el-momento"> Ya lo pagué (no va al resumen)
+          </label>
+          <div id="qa-tarjeta-info" style="font-size:var(--font-size-xs);color:var(--color-text-secondary);margin-top:var(--space-2)"></div>
+        </div>
+
         <button id="btn-save-tx" class="btn btn--primary" style="width:100%;padding:var(--space-4);font-size:var(--font-size-lg)" disabled>Guardar $0</button>
       </div>
 
@@ -265,6 +290,7 @@ function bindEvents() {
       if (flowState.type === 'ingreso') await renderPeriodoSelector();
     }
     if (!flowState.proyectoTocado) renderProyectoSelector();
+    renderTarjetaInfo();
   });
 
   // Medio de pago
@@ -273,8 +299,16 @@ function bindEvents() {
       flowState.medioPago = btn.dataset.medio;
       try { localStorage.setItem('misCuentas.ultimoMedioPago', flowState.medioPago); } catch { /* ignore */ }
       marcarMedioActivo();
+      renderTarjetaInfo();
     });
   });
+
+  // Tarjeta: moneda, cuotas, pagado en el momento
+  document.querySelectorAll('.qa-moneda-btn').forEach(btn => {
+    btn.addEventListener('click', () => { flowState.moneda = btn.dataset.moneda; renderTarjetaInfo(); });
+  });
+  $('#qa-cuotas').addEventListener('change', (e) => { flowState.cuotas = Number(e.target.value) || 1; renderTarjetaInfo(); });
+  $('#qa-en-el-momento').addEventListener('change', (e) => { flowState.enElMomento = e.target.checked; renderTarjetaInfo(); });
 
   // Guardar
   $('#btn-save-tx').addEventListener('click', handleSave);
@@ -349,6 +383,68 @@ function actualizarVisibilidadMedioPago() {
   const aplica = flowState.type === 'egreso' && !esTransferencia;
   wrap.style.display = aplica ? 'block' : 'none';
   if (aplica) marcarMedioActivo();
+  renderTarjetaInfo();
+}
+
+/** ¿El gasto que se está cargando es con tarjeta de crédito (y es gasto)? */
+function esCompraConTarjeta() {
+  return flowState.type === 'egreso'
+    && !CATEGORIAS_TRANSFERENCIA_IDS.includes(flowState.categoryId)
+    && esMedioTarjeta(flowState.medioPago);
+}
+
+/**
+ * Bloque de tarjeta: moneda, cuotas y en qué resumen cae. Con tarjeta, el
+ * gasto cuenta en el mes en que pagás el resumen (cierre configurado en
+ * Config), y cada cuota en su mes.
+ */
+function renderTarjetaInfo() {
+  const wrap = $('#qa-tarjeta');
+  if (!wrap) return;
+  const aplica = esCompraConTarjeta();
+  wrap.style.display = aplica ? 'block' : 'none';
+  if (!aplica) {
+    flowState.moneda = 'ARS';
+    actualizarBotonGuardar();
+    return;
+  }
+  document.querySelectorAll('.qa-moneda-btn').forEach(b => {
+    const activo = b.dataset.moneda === flowState.moneda;
+    b.style.borderColor = activo ? 'var(--color-primary)' : 'transparent';
+    b.style.fontWeight = activo ? '700' : '400';
+  });
+  $('#qa-cuotas').value = String(flowState.cuotas);
+  $('#qa-cuotas-wrap').style.display = flowState.enElMomento ? 'none' : 'flex';
+  $('#qa-en-el-momento').checked = flowState.enElMomento;
+
+  const plan = planCompraTarjeta({
+    fecha: flowState.fecha,
+    total: flowState.amount,
+    cuotas: flowState.cuotas,
+    diaCierre: diaCierreDe(flowState.medioPago),
+    enElMomento: flowState.enElMomento,
+  });
+  const fmt = (v) => (flowState.moneda === 'USD' ? formatUSD(v) : formatARS(v));
+  let texto;
+  if (flowState.enElMomento) {
+    texto = `Cuenta en ${labelMesKey(plan[0].mesId)}, el mes de la compra.`;
+  } else if (plan.length === 1) {
+    texto = `Va al resumen que pagás en <strong>${labelMesKey(plan[0].mesId)}</strong> (cierra el ${diaCierreDe(flowState.medioPago)}).`;
+  } else {
+    texto = `${plan.length} cuotas de ${fmt(plan[0].monto)}: de <strong>${labelMesKey(plan[0].mesId)}</strong> a ${labelMesKey(plan[plan.length - 1].mesId)}.`;
+  }
+  if (flowState.moneda === 'USD') texto += ' En pesos se fija cuando pagás el resumen.';
+  $('#qa-tarjeta-info').innerHTML = texto;
+  const destino = $('#qa-mes-destino');
+  if (destino) destino.textContent = '';
+  actualizarBotonGuardar();
+}
+
+function actualizarBotonGuardar() {
+  const btn = $('#btn-save-tx');
+  if (!btn || btn.textContent === 'Guardando...') return;
+  const usd = esCompraConTarjeta() && flowState.moneda === 'USD';
+  btn.textContent = `Guardar ${usd ? formatUSD(flowState.amount) : formatARS(flowState.amount)}`;
 }
 
 function startFlow(type) {
@@ -571,6 +667,11 @@ async function handleSave() {
   const btn = $('#btn-save-tx');
   const fechaISO = dateInputToISO(flowState.fecha);
 
+  if (esCompraConTarjeta()) {
+    await guardarConTarjeta(btn, fechaISO);
+    return;
+  }
+
   // ¿Ya cargaste esto? (mismo ítem, mismo monto, a ±3 días)
   const dups = await findDuplicatesFor({ itemId: flowState.itemId, amount: flowState.amount, date: fechaISO });
   if (dups.length) {
@@ -605,6 +706,48 @@ async function handleSave() {
       showToast(`✓ Guardado${enOtroMes}`, 'success');
     }
     renderQuickAdd(); // Reload home view to show updated totals
+  } catch (error) {
+    console.error(error);
+    showToast('Error al guardar', 'error');
+    btn.textContent = 'Reintentar';
+    btn.disabled = false;
+  }
+}
+
+/** Guarda un gasto con tarjeta: cada cuota en el mes de su resumen. */
+async function guardarConTarjeta(btn, fechaISO) {
+  // Duplicados: solo para un pago en pesos (lo más común de repetir sin querer).
+  if (flowState.moneda === 'ARS' && (flowState.enElMomento || flowState.cuotas === 1)) {
+    const plan = planCompraTarjeta({ fecha: flowState.fecha, total: flowState.amount, diaCierre: diaCierreDe(flowState.medioPago), enElMomento: flowState.enElMomento });
+    if (plan[0].mesId === currentMonthKey) {
+      const dups = await findDuplicatesFor({ itemId: flowState.itemId, amount: flowState.amount, date: fechaISO });
+      if (dups.length) {
+        const d = dups[0];
+        if (!(await confirmar(`Ya cargaste ${formatARS(d.amount)} en este ítem el ${new Date(d.date).toLocaleDateString('es-AR')}${d.note ? ` (“${d.note}”)` : ''}.\n\n¿Lo guardo igual?`, { ok: 'Guardar igual' }))) return;
+      }
+    }
+  }
+  btn.textContent = 'Guardando...';
+  btn.disabled = true;
+  try {
+    const txs = await guardarCompraTarjeta({
+      fechaISO,
+      categoryId: flowState.categoryId,
+      itemDesc: flowState.itemDesc,
+      total: flowState.amount,
+      moneda: flowState.moneda,
+      cuotas: flowState.cuotas,
+      enElMomento: flowState.enElMomento,
+      medioPago: flowState.medioPago,
+      note: flowState.note,
+      proyectoId: flowState.proyectoId,
+    });
+    const primero = txs[0].mesId;
+    const ultimo = txs[txs.length - 1].mesId;
+    if (flowState.enElMomento) showToast(`✓ Guardado en ${labelMesKey(primero)}`, 'success');
+    else if (txs.length === 1) showToast(`✓ Va al resumen de ${labelMesKey(primero)}`, 'success');
+    else showToast(`✓ ${txs.length} cuotas, de ${labelMesKey(primero)} a ${labelMesKey(ultimo)}`, 'success');
+    renderQuickAdd();
   } catch (error) {
     console.error(error);
     showToast('Error al guardar', 'error');

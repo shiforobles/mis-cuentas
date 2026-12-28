@@ -96,6 +96,9 @@ export async function saveTransaction(txData) {
     // categorías: el gasto sigue contando en su rubro).
     proyectoId: txData.proyectoId || null,
     carteraLink,
+    // Gasto con tarjeta (modelo por resumen): fecha de compra, moneda, cuota
+    // N de M, etc. Ver services/tarjeta.js. null en lo cargado antes.
+    tarjeta: txData.tarjeta !== undefined ? (txData.tarjeta || null) : (prevTx?.tarjeta || null),
   };
 
   await dbPut('transactions', tx);

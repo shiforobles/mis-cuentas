@@ -139,7 +139,46 @@ export async function seedDemoIfEmpty() {
   const cartera = deepClone(CARTERA_DEFAULT);
   if (cartera.liquidez?.fondoEmergencia) cartera.liquidez.fondoEmergencia.monto = 3500000;
   await dbPut('portfolio', cartera);
+
+  await seedDemoTarjetas();
   return true;
+}
+
+/**
+ * Compras con tarjeta con el modelo por resumen (cierre el 26): cuotas que
+ * siguen en 2027, débitos automáticos en dólares y un resumen con el total
+ * del banco cargado, para probar la pantalla de resúmenes del mes.
+ */
+async function seedDemoTarjetas() {
+  const { guardarCompraTarjeta, guardarSuscripciones, cargarSuscripcionesEnResumen, guardarTotalesBanco } = await import('../services/tarjeta-store.js');
+  const config = await dbGet('config', 'global');
+  config.mediosPago = [
+    { id: 'mercadopago', label: 'Mercado Pago', icon: '💙', esTarjeta: false, esCuenta: true },
+    { id: 'visa', label: 'Tarjeta VISA', icon: '💳', esTarjeta: true, esCuenta: false, diaCierre: 26, diaVencimiento: 8 },
+    { id: 'mastercard', label: 'Tarjeta Mastercard', icon: '💳', esTarjeta: true, esCuenta: false, diaCierre: 26, diaVencimiento: 8 },
+    { id: 'debito', label: 'Transferencia / Débito', icon: '🏦', esTarjeta: false, esCuenta: true },
+    { id: 'efectivo', label: 'Efectivo', icon: '💵', esTarjeta: false, esCuenta: false },
+  ];
+  await dbPut('config', config);
+  const { aplicarMediosPago } = await import('../utils/constants.js');
+  aplicarMediosPago(config.mediosPago);
+
+  const iso = (f) => new Date(`${f}T12:00:00`).toISOString();
+  const compras = [
+    { fecha: '2026-11-10', categoryId: 5, itemDesc: 'Gimnasio', total: 360000, cuotas: 6, medioPago: 'visa', note: 'pase anual (ficticio)' },
+    { fecha: '2026-12-05', categoryId: 2, itemDesc: 'Pasajes', total: 900000, cuotas: 3, medioPago: 'visa', note: 'vuelo de vacaciones (ficticio)' },
+    { fecha: '2026-11-20', categoryId: 1, itemDesc: 'Alimentación Hogar', total: 80000, cuotas: 1, medioPago: 'mastercard', note: 'super mayorista' },
+    { fecha: '2026-12-27', categoryId: 4, itemDesc: 'Cursos', total: 35, moneda: 'USD', cuotas: 1, medioPago: 'mastercard', note: 'libro digital' },
+  ];
+  for (const c of compras) await guardarCompraTarjeta({ ...c, fechaISO: iso(c.fecha) });
+
+  const subs = [
+    { id: 'demo-claude', descripcion: 'Claude', categoryId: 3, medio: 'visa', moneda: 'USD', monto: 20, activo: true },
+    { id: 'demo-chatgpt', descripcion: 'ChatGPT', categoryId: 3, medio: 'visa', moneda: 'USD', monto: 20, activo: true },
+  ];
+  await guardarSuscripciones(subs);
+  await cargarSuscripcionesEnResumen(subs, 'diciembre-2026');
+  await guardarTotalesBanco('mastercard', 'diciembre-2026', { bancoPesos: 83500, bancoUSD: null });
 }
 
 /** Franja fija "MODO DEMO" arriba de todo. */
