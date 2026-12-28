@@ -3,7 +3,7 @@
  * Carga datos por defecto la primera vez que se abre la app.
  */
 
-import { dbGet, dbPut, dbGetAll } from './database.js';
+import { dbGet, dbPut } from './database.js';
 import {
   MESES,
   CATEGORIAS_EGRESO,
@@ -98,16 +98,15 @@ export async function seedYear(nuevoAño) {
 /**
  * Crea los datos de un mes nuevo. Arranca como el mes anterior (mismos ítems y
  * proyectados, real en cero); si no hay mes anterior, usa la plantilla fija.
- * Siempre suma los recurrentes activos que falten.
  * @param {string} mesId - ID del mes (ej: 'enero')
  * @param {number} año
  * @returns {Promise<Object>}
  */
 export async function createMonthData(mesId, año = AÑO_DEFAULT) {
-  let recurringItems = [];
-  try {
-    recurringItems = (await dbGetAll('recurring')).filter(r => r.activo !== false);
-  } catch { /* store might not exist yet */ }
+  // Los "gastos recurrentes" de Config ya no se usan: el mes nuevo arranca
+  // como el anterior (y se puede pasar lo real del mes pasado a proyectado),
+  // que ya trae esos ítems. Los guardados quedan en la base, sin usarse.
+  const recurringItems = [];
 
   const key = mesKey(mesId, año);
   let prevMonth = null;

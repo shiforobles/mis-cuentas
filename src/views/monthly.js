@@ -4,7 +4,7 @@
  * distribución ideal, resultado, copiar mes anterior, toggle recurrentes.
  */
 
-import { dbGet, dbPut, dbGetAll, dbDelete, dbGetTransactionsByMonth } from '../db/database.js';
+import { dbGet, dbPut, dbGetAll, dbGetTransactionsByMonth } from '../db/database.js';
 import { getDolarCCL, setDolarManualForMonth, getMonthDolarInfo } from '../services/dollar.js';
 import {
   calcTotalIngresos, calcTotalEgresos, calcSubtotalCategoria,
@@ -18,7 +18,7 @@ import { calcResumenesDelMes, calcComprometido, diferenciaConBanco, suscripcione
 import { getRegistrosResumenes, guardarTotalesBanco, pagarResumen, deshacerPagoResumen, getSuscripciones, cargarSuscripcionesEnResumen, cuotasDelGrupo, borrarCompraCompleta } from '../services/tarjeta-store.js';
 import { monthRange, defaultDateForMonth, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
 import { formatARS, formatUSD, formatPercent, formatHours, parseNumber, parseHours } from '../utils/format.js';
-import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey, parseMesKey } from '../utils/constants.js';
+import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey, parseMesKey, opcionesMedioPago, opcionMedioPara, medioAGuardar } from '../utils/constants.js';
 import { copiarDesdeMes } from '../db/month-template.js';
 import { $, $$, createElement, debounce, generateId, showToast, clearElement, escapeHtml, confirmar } from '../utils/helpers.js';
 import { navigate } from '../router.js';
@@ -479,23 +479,9 @@ function buildIncomeRowDOM(item) {
     colIndex++;
   }
   
-  // Recurrente + Delete buttons
+  // Delete button
   const tdActions = createElement('td', { style: { whiteSpace: 'nowrap' } });
-  
-  // Recurrente toggle (F5)
-  const recBtn = createElement('button', {
-    className: 'row-action',
-    title: 'Marcar como recurrente',
-    'aria-label': 'Toggle recurrente',
-    style: { opacity: '0.4', cursor: 'pointer', background: 'none', border: 'none', fontSize: 'var(--font-size-sm)', padding: '2px' },
-  }, ['🔄']);
-  checkRecurringState(item.id, 'ingreso', null, recBtn);
-  recBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleRecurring(item, 'ingreso', null, recBtn);
-  });
-  tdActions.appendChild(recBtn);
-  
+
   const delBtn = createElement('button', {
     className: 'row-delete',
     title: 'Eliminar',
@@ -871,22 +857,9 @@ function buildExpenseRowDOM(item, num, categoryId) {
   tdReal.appendChild(displayReal);
   tr.appendChild(tdReal);
   
-  // Actions: Recurrente + Delete
+  // Actions: Delete
   const tdActions = createElement('td', { style: { whiteSpace: 'nowrap' } });
-  
-  // Recurrente toggle (F5)
-  const recBtn = createElement('button', {
-    className: 'row-action',
-    title: 'Marcar como recurrente',
-    style: { opacity: '0.4', cursor: 'pointer', background: 'none', border: 'none', fontSize: 'var(--font-size-sm)', padding: '2px' },
-  }, ['🔄']);
-  checkRecurringState(item.id, 'egreso', categoryId, recBtn);
-  recBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toggleRecurring(item, 'egreso', categoryId, recBtn);
-  });
-  tdActions.appendChild(recBtn);
-  
+
   const delBtn = createElement('button', {
     className: 'row-delete',
     title: 'Eliminar',
@@ -908,48 +881,6 @@ function buildExpenseRowDOM(item, num, categoryId) {
   tr.appendChild(tdActions);
   
   return tr;
-}
-
-// ─── RECURRING TOGGLE (F5) ─────────────────────────────
-async function checkRecurringState(itemId, tipo, categoryId, btn) {
-  try {
-    const all = await dbGetAll('recurring');
-    const found = all.find(r => r.sourceDesc === itemId || r.id === `rec-${itemId}`);
-    if (found && found.activo !== false) {
-      btn.style.opacity = '1';
-      btn.title = 'Recurrente activo';
-    }
-  } catch { /* ignore */ }
-}
-
-async function toggleRecurring(item, tipo, categoryId, btn) {
-  const recId = `rec-${item.id}`;
-  const existing = await dbGet('recurring', recId);
-  
-  if (existing) {
-    // Remove recurring
-    await dbDelete('recurring', recId);
-    btn.style.opacity = '0.4';
-    btn.title = 'Marcar como recurrente';
-    showToast(`"${item.descripcion}" ya no es recurrente`, 'info');
-  } else {
-    // Add recurring
-    const rec = {
-      id: recId,
-      sourceDesc: item.id,
-      tipo,
-      categoryId: categoryId || null,
-      descripcion: item.descripcion,
-      proyectado: item.proyectado || 0,
-      horasSemanales: item.horasSemanales || '',
-      horasMensuales: item.horasMensuales || '',
-      activo: true,
-    };
-    await dbPut('recurring', rec);
-    btn.style.opacity = '1';
-    btn.title = 'Recurrente activo';
-    showToast(`"${item.descripcion}" marcado como recurrente 🔄`, 'success');
-  }
 }
 
 // ─── DISTRIBUCIÓN IDEAL ─────────────────────────────────
@@ -1315,8 +1246,8 @@ async function renderTxForm(item, categoryId, type, tx, montoSugerido = null) {
         <input type="text" id="txf-nota" class="form-field__input" placeholder="Nota (opcional)" value="${escapeHtml(tx?.note || '')}" style="grid-column:1 / -1">
         ${type === 'egreso' ? `
           <select id="txf-medio" class="form-field__input">
-            <option value="">Medio de pago…</option>
-            ${MEDIOS_PAGO.map(m => `<option value="${m.id}" ${tx?.medioPago === m.id ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}
+            <option value="">¿Con tarjeta?…</option>
+            ${opcionesMedioPago().map(m => `<option value="${m.id}" ${opcionMedioPara(tx?.medioPago) === m.id ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}
           </select>
           ${proyectos.length ? `<select id="txf-proyecto" class="form-field__input">
             <option value="">Sin proyecto</option>
@@ -1354,7 +1285,7 @@ async function renderTxForm(item, categoryId, type, tx, montoSugerido = null) {
       amount,
       date: dateInputToISO(f),
       note: $('#txf-nota').value.trim(),
-      medioPago: $('#txf-medio')?.value || null,
+      medioPago: medioAGuardar($('#txf-medio')?.value || '', tx?.medioPago),
       proyectoId: $('#txf-proyecto')?.value || null,
       periodo: per && per !== currentMonthKey ? per : null,
       carteraLink: tx?.carteraLink ? { section: tx.carteraLink.section, key: tx.carteraLink.key } : null,
@@ -1446,7 +1377,7 @@ async function loadTransactionsInModal(item, categoryId, type) {
             ${esGasto ? `<td>
               <select class="form-field__input sel-medio" data-id="${t.id}" style="padding:2px 4px;font-size:var(--font-size-xs);width:auto">
                 <option value="">— sin cargar —</option>
-                ${MEDIOS_PAGO.map(m => `<option value="${m.id}" ${t.medioPago === m.id ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}
+                ${opcionesMedioPago().map(m => `<option value="${m.id}" ${opcionMedioPara(t.medioPago) === m.id ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}
               </select>
             </td>` : ''}
             <td class="text-right font-semibold">${formatARS(t.amount)}</td>
@@ -1466,7 +1397,7 @@ async function loadTransactionsInModal(item, categoryId, type) {
     sel.addEventListener('change', async () => {
       const tx = txs.find(t => t.id === sel.dataset.id);
       if (!tx) return;
-      tx.medioPago = sel.value || null;
+      tx.medioPago = medioAGuardar(sel.value || '', tx.medioPago);
       await dbPut('transactions', tx);
       showToast('Medio de pago actualizado', 'success');
       renderEgresos(); // refresca el panel de control de tarjeta
