@@ -6,7 +6,7 @@ import { allMonths, dolarCCL, chartInstances, getChartDefaults, configData } fro
 import { calcTotalEgresos, calcSubtotalCategoria, calcDistribucionIdeal, calcTopGastos, calcTendenciaGastos, calcGastosPorMedioPago } from '../services/calculations.js';
 import { dbGetTransactionsByMonth } from '../db/database.js';
 import { formatARS, formatPercent } from '../utils/format.js';
-import { MESES, MESES_SHORT, CATEGORIAS_EGRESO, ROUTES, labelMedioPago, mesKey } from '../utils/constants.js';
+import { MESES, MESES_SHORT, CATEGORIAS_EGRESO, ROUTES, labelMedioPago, mesKey, opcionMedioPara, MEDIO_SIN_TARJETA } from '../utils/constants.js';
 import { $ } from '../utils/helpers.js';
 import { navigate } from '../router.js';
 
@@ -22,21 +22,24 @@ async function renderMediosPagoPanel(idx) {
 
   const año = configData?.año || 2026;
   const txs = await dbGetTransactionsByMonth(mesKey(MESES[idx], año));
-  const { total, porMedio, sinMedio } = calcGastosPorMedioPago(txs);
+  // Lo que no es tarjeta (efectivo, débito, billeteras) se junta en "Sin tarjeta".
+  const agrupadas = txs.map(t => (t.medioPago ? { ...t, medioPago: opcionMedioPara(t.medioPago) } : t));
+  const { total, porMedio, sinMedio } = calcGastosPorMedioPago(agrupadas);
+  const etiqueta = (id) => (id === MEDIO_SIN_TARJETA.id ? `${MEDIO_SIN_TARJETA.icon} ${MEDIO_SIN_TARJETA.label}` : labelMedioPago(id));
   if (!total) { cont.innerHTML = ''; return; }
 
   cont.innerHTML = `
     <div class="card section">
-      <h3 class="card__title"><span class="card__title-icon">👛</span> Salidas por medio de pago</h3>
+      <h3 class="card__title"><span class="card__title-icon">👛</span> Salidas con y sin tarjeta</h3>
       <div style="font-size:var(--font-size-xs);color:var(--color-text-muted);margin-bottom:var(--space-3)">
-        Incluye gastos, inversiones y pagos de resumen: todo lo que salió de cada billetera. Compará cada total con el resumen real de esa app — si no coincide, te falta cargar algo.
+        Incluye gastos, inversiones y pagos de resumen. Lo de cada tarjeta se paga en su resumen; lo demás salió en el momento.
       </div>
       ${porMedio.map(m => {
         const pct = total > 0 ? (m.total / total) * 100 : 0;
         return `
           <div style="margin-bottom:var(--space-3)">
             <div style="display:flex;justify-content:space-between;align-items:baseline;gap:var(--space-2);margin-bottom:4px">
-              <span style="font-weight:600;font-size:var(--font-size-sm)">${labelMedioPago(m.medio)}${m.esTarjeta ? ' <span class="text-muted" style="font-weight:400;font-size:var(--font-size-xs)">(se paga en el resumen)</span>' : ''}</span>
+              <span style="font-weight:600;font-size:var(--font-size-sm)">${etiqueta(m.medio)}${m.esTarjeta ? ' <span class="text-muted" style="font-weight:400;font-size:var(--font-size-xs)">(se paga en el resumen)</span>' : ''}</span>
               <span style="white-space:nowrap"><strong>${formatARS(m.total)}</strong> <span class="text-muted" style="font-size:var(--font-size-xs)">· ${m.cantidad} mov.</span></span>
             </div>
             <div style="position:relative;height:6px;background:var(--color-bg-tertiary, rgba(255,255,255,.08));border-radius:999px;overflow:hidden">
@@ -49,7 +52,7 @@ async function renderMediosPagoPanel(idx) {
       </div>
       ${sinMedio.cantidad > 0 ? `
         <div style="margin-top:var(--space-2);font-size:var(--font-size-xs);color:var(--color-text-muted)">
-          ${sinMedio.cantidad} movimiento(s) por ${formatARS(sinMedio.total)} sin medio cargado — se cuentan como efectivo. Podés corregirlos desde el detalle de cada ítem en la vista Mes.
+          ${sinMedio.cantidad} movimiento(s) por ${formatARS(sinMedio.total)} sin medio cargado: se cuentan como sin tarjeta. Podés corregirlos desde el detalle de cada ítem en la vista Mes.
         </div>` : ''}
     </div>`;
 }

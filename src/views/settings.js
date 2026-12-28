@@ -1,12 +1,14 @@
 /**
  * MIS CUENTAS — Vista de Configuración
- * Editar % ideales, categorías, dólar, año, importar/exportar, gastos recurrentes.
+ * Tarjetas, débitos automáticos, % ideales, cartera, cuenta y datos.
+ * Lo que pasó a ser automático (año, dólar, recurrentes, tasa de los pesos,
+ * snapshot de cartera) ya no se muestra; sus datos guardados no se borran.
  */
 
-import { dbGet, dbPut, dbGetAll, dbDelete, exportAllData, importAllData, resetUserData, checkLocalIntegrity } from '../db/database.js';
-import { getDolarCCL, setDolarManual, saveDolarToMonth } from '../services/dollar.js';
-import { formatARS, formatUSD, formatDolar, formatPercent, parseNumber } from '../utils/format.js';
-import { CATEGORIAS_EGRESO, MESES, mesKey, MEDIOS_PAGO, aplicarMediosPago } from '../utils/constants.js';
+import { dbGet, dbPut, exportAllData, importAllData, resetUserData, checkLocalIntegrity } from '../db/database.js';
+import { getDolarActual, saveDolarToMonth } from '../services/dollar.js';
+import { formatARS, formatDolar, parseNumber } from '../utils/format.js';
+import { CATEGORIAS_EGRESO, MESES, mesKey, MEDIOS_PAGO, aplicarMediosPago, tarjetasConfiguradas } from '../utils/constants.js';
 import { parseHoldings, holdingsATexto, actualizarValuacionCartera } from '../services/quotes.js';
 import { $, showToast, debounce, generateId, escapeHtml } from '../utils/helpers.js';
 import { DIA_CIERRE_DEFAULT } from '../services/tarjeta.js';
@@ -25,7 +27,8 @@ export async function renderSettings() {
   configData = await dbGet('config', 'global');
   portfolioData = await dbGet('portfolio', 'current');
   aplicarMediosPago(configData?.mediosPago); // por si se entra sin recargar la app
-  const dolarCCL = await getDolarCCL();
+  const dolarCCL = await getDolarActual();
+  const dolarFecha = configData?.dolarCCLFechaUpdate ? new Date(configData.dolarCCLFechaUpdate) : null;
   
   main.innerHTML = `
     <div class="settings-view fade-in">
@@ -37,43 +40,24 @@ export async function renderSettings() {
         <div id="account-section"></div>
       </div>
 
-      <!-- Año -->
-      <div class="settings-group">
-        <h2 class="settings-group__title">📅 Año de trabajo</h2>
-        <div class="form-field">
-          <label class="form-field__label" for="config-year">Año</label>
-          <input class="form-field__input" type="number" id="config-year" 
-                 value="${configData?.año || 2026}" min="2020" max="2050" />
-          <div class="form-field__hint">Usá las flechas ◀ ▶ del header para navegar entre años.</div>
-        </div>
-      </div>
-      
       <!-- Dólar -->
       <div class="settings-group">
         <h2 class="settings-group__title">💵 Dólar CCL</h2>
-        <div class="form-field">
-          <label class="form-field__label">Valor actual</label>
-          <div style="font-size:var(--font-size-lg);font-weight:700;color:var(--color-info-text);margin-bottom:var(--space-3)">
-            ${formatDolar(dolarCCL)}
-          </div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3)">
+          <div style="font-size:var(--font-size-lg);font-weight:700;color:var(--color-info-text)">${formatDolar(dolarCCL)}</div>
+          <div class="text-muted" style="font-size:var(--font-size-xs)">${dolarFecha && !isNaN(dolarFecha) ? `Actualizado ${dolarFecha.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : 'Automático'}</div>
         </div>
-        <div class="form-field">
-          <label class="form-field__label" for="config-dolar-manual">Override manual (dejá vacío para usar la API)</label>
-          <input class="form-field__input" type="text" id="config-dolar-manual" 
-                 value="${configData?.dolarCCLManual || ''}" 
-                 placeholder="Ej: 1500" />
-          <div class="form-field__hint">Si cargás un valor, se usa ese en vez de la API. Borralo para volver al automático.</div>
-        </div>
+        <div class="form-field__hint">Se actualiza solo. Si un mes quedó mal, lo corregís con "Editar" en ese mes.</div>
       </div>
 
-      <!-- Medios de pago -->
+      <!-- Tarjetas de crédito -->
       <div class="settings-group">
-        <h2 class="settings-group__title">💳 Medios de pago</h2>
+        <h2 class="settings-group__title">💳 Tarjetas de crédito</h2>
         <div class="form-field__hint" style="margin-bottom:var(--space-3)">
-          Con qué pagás tus gastos. Marcá <strong>Tarjeta</strong> en las de crédito y cargá su día de cierre: cada gasto con tarjeta cuenta en el mes en que pagás su resumen, y las cuotas, una por mes. Los gastos ya cargados que usen un medio eliminado lo conservan igual.
+          Lo que compres con tarjeta cuenta en el mes en que pagás el resumen, y las cuotas, una por mes. Todo lo demás (efectivo, débito, Mercado Pago…) se carga como "Sin tarjeta".
         </div>
         <div id="medios-pago-list"></div>
-        <button class="btn btn--ghost" id="btn-add-medio" style="width:100%;margin-top:var(--space-2);border:1px dashed var(--color-border)">➕ Agregar medio de pago</button>
+        <button class="btn btn--ghost" id="btn-add-medio" style="width:100%;margin-top:var(--space-2);border:1px dashed var(--color-border)">➕ Agregar tarjeta</button>
       </div>
 
       <!-- Débitos automáticos en tarjeta -->
@@ -84,25 +68,6 @@ export async function renderSettings() {
         </div>
         <div id="suscripciones-list"></div>
         <button class="btn btn--ghost" id="btn-add-suscripcion" style="width:100%;margin-top:var(--space-2);border:1px dashed var(--color-border)">➕ Agregar débito automático</button>
-      </div>
-
-      <!-- Rendimiento de los pesos -->
-      <div class="settings-group">
-        <h2 class="settings-group__title">🏦 Tus pesos</h2>
-        <div class="form-field">
-          <label class="form-field__label" for="config-tasa-pesos">Tasa anual (TNA %) que te paga tu billetera o banco</label>
-          <input class="form-field__input" type="text" id="config-tasa-pesos"
-                 value="${configData?.tasaPesosPropia ?? ''}"
-                 placeholder="Ej: 16,8" />
-          <div class="form-field__hint">La que te pagan por la plata que dejás quieta (Personal Pay, Mercado Pago, plazo fijo…). El dashboard la compara con la inflación y con la mejor tasa del mercado para mostrarte si tus pesos ganan o pierden.</div>
-        </div>
-        <div class="form-field">
-          <label class="form-field__label" for="config-tasa-dolares">Tasa anual (%) que te pagan por tus dólares</label>
-          <input class="form-field__input" type="text" id="config-tasa-dolares"
-                 value="${configData?.tasaDolaresPropia ?? ''}"
-                 placeholder="Ej: 1,9" />
-          <div class="form-field__hint">El rendimiento de tus dólares quietos (cuenta en USD de Mercado Pago, USDT en un exchange…). Se compara contra la inflación de EE.UU., que es lo que le come valor al dólar.</div>
-        </div>
       </div>
 
       <!-- Distribución Ideal -->
@@ -117,19 +82,6 @@ export async function renderSettings() {
         </div>
       </div>
 
-      <!-- Gastos Recurrentes (F5) -->
-      <div class="settings-group">
-        <h2 class="settings-group__title">🔄 Gastos Recurrentes</h2>
-        <div class="form-field__hint" style="margin-bottom:var(--space-3)">
-          Los ítems recurrentes se agregan automáticamente al crear un mes nuevo.
-        </div>
-        <div id="recurring-list"></div>
-        <div style="display:flex;gap:var(--space-2);margin-top:var(--space-3);flex-wrap:wrap">
-          <button class="btn btn--primary btn--sm" id="btn-add-recurring">➕ Agregar recurrente</button>
-          <button class="btn btn--secondary btn--sm" id="btn-import-recurring">📥 Importar del mes actual</button>
-        </div>
-      </div>
-      
       <!-- Cartera -->
       <div class="settings-group">
         <h2 class="settings-group__title">💼 Cartera (montos totales)</h2>
@@ -151,12 +103,7 @@ export async function renderSettings() {
           Elegí qué concepto de Liquidez es tu fondo. El dashboard te muestra cuántos meses de gastos cubre (objetivo: 3 meses).
         </div>
         <div id="portfolio-emergencia"></div>
-
-        <h3 style="font-size:var(--font-size-sm);font-weight:600;margin:var(--space-5) 0 var(--space-2);color:var(--color-text-secondary)">📸 Snapshot de cartera</h3>
-        <div class="form-field__hint" style="margin-bottom:var(--space-3)">
-          Guardá una foto del estado actual de tu cartera para ver la evolución de tu patrimonio en el dashboard → Patrimonio. Hay una foto por mes (si volvés a guardar, reemplaza la del mes).
-        </div>
-        <button class="btn btn--secondary" id="btn-snapshot-cartera" style="width:100%">📸 Guardar snapshot de este mes</button>
+        <div class="form-field__hint" style="margin-top:var(--space-4)">📸 La foto mensual de la cartera, para ver cómo evoluciona tu patrimonio, se guarda sola al abrir la app.</div>
       </div>
 
       <!-- Importar / Exportar -->
@@ -230,23 +177,12 @@ export async function renderSettings() {
             <span class="action-item__arrow">→</span>
           </div>
           
-          <div class="action-item" id="action-snapshot">
-            <div class="action-item__left">
-              <span class="action-item__icon">📸</span>
-              <div>
-                <div class="action-item__text">Guardar snapshot de cartera</div>
-                <div class="action-item__desc">Registra el estado actual de tu cartera para tracking mensual</div>
-              </div>
-            </div>
-            <span class="action-item__arrow">→</span>
-          </div>
-
           <div class="action-item action-item--danger" id="action-reset-data">
             <div class="action-item__left">
               <span class="action-item__icon">🗑️</span>
               <div>
                 <div class="action-item__text" style="color:var(--color-danger-text,#ef4444)">Resetear datos</div>
-                <div class="action-item__desc">Borra reales, transacciones, dólar y cartera (deja todo en cero). Conserva categorías, % ideales, plantilla y recurrentes.</div>
+                <div class="action-item__desc">Borra reales, transacciones, dólar y cartera (deja todo en cero). Conserva categorías, % ideales, tarjetas y plantilla.</div>
               </div>
             </div>
             <span class="action-item__arrow">→</span>
@@ -269,39 +205,42 @@ export async function renderSettings() {
   renderPortfolioFields();
   renderPortfolioTargets();
   renderEmergenciaSelector();
-  renderRecurringList();
   renderMediosPago();
   renderSuscripciones();
   setupEventListeners();
   renderAccountSection();
 }
 
-// ─── MEDIOS DE PAGO ─────────────────────────────────────────
+// ─── TARJETAS DE CRÉDITO ────────────────────────────────────
 
-/** Lista editable de medios de pago (config.mediosPago). */
+/**
+ * Lista editable de tarjetas de crédito. Viven en config.mediosPago junto con
+ * los medios viejos que no son tarjeta (Mercado Pago, débito, efectivo), que ya
+ * no se muestran ni se eligen pero se conservan porque los gastos viejos los
+ * referencian.
+ */
 function renderMediosPago() {
   const cont = $('#medios-pago-list');
   if (!cont) return;
-
-  cont.innerHTML = MEDIOS_PAGO.map((m, i) => `
-    <div class="medio-item" data-medio-idx="${i}"
-         style="display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2);margin-bottom:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-md)">
-      <input class="form-field__input" type="text" data-medio-field="icon" value="${escapeHtml(m.icon || '')}"
-             maxlength="2" style="width:44px;text-align:center;padding:var(--space-2)" title="Emoji" />
-      <input class="form-field__input" type="text" data-medio-field="label" value="${escapeHtml(m.label || '')}"
-             placeholder="Nombre" style="flex:1;padding:var(--space-2)" />
-      <label style="display:flex;align-items:center;gap:4px;font-size:var(--font-size-xs);white-space:nowrap;cursor:pointer">
-        <input type="checkbox" data-medio-field="esTarjeta" ${m.esTarjeta ? 'checked' : ''} /> Tarjeta
-      </label>
-      <button class="btn btn--ghost btn--icon" data-medio-action="delete" title="Eliminar"
-              style="color:var(--color-danger-text);flex:0 0 auto">✕</button>
+  const tarjetas = tarjetasConfiguradas();
+  if (!tarjetas.length) {
+    cont.innerHTML = `<div class="form-field__hint">No tenés tarjetas cargadas. Todo cuenta en el mes en que lo gastás.</div>`;
+    return;
+  }
+  cont.innerHTML = tarjetas.map(m => `
+    <div class="medio-item" data-medio-id="${escapeHtml(m.id)}"
+         style="padding:var(--space-2);margin-bottom:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-md)">
+      <div style="display:flex;align-items:center;gap:var(--space-2)">
+        <input class="form-field__input" type="text" data-medio-field="label" value="${escapeHtml(m.label || '')}"
+               placeholder="Nombre" style="flex:1;padding:var(--space-2)" />
+        <button class="btn btn--ghost btn--icon" data-medio-action="delete" title="Quitar tarjeta"
+                style="color:var(--color-danger-text);flex:0 0 auto">✕</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:var(--space-2);font-size:var(--font-size-xs);color:var(--color-text-secondary)">
+        <label>Cierra el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaCierre" value="${m.diaCierre ?? DIA_CIERRE_DEFAULT}" style="width:64px;padding:4px" /></label>
+        <label>Vence el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaVencimiento" value="${m.diaVencimiento ?? ''}" placeholder="—" style="width:64px;padding:4px" /></label>
+      </div>
     </div>
-    ${m.esTarjeta ? `
-    <div class="medio-item" data-medio-idx="${i}" style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin:-4px 0 var(--space-3) var(--space-4);font-size:var(--font-size-xs);color:var(--color-text-secondary)">
-      <label>Cierra el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaCierre" value="${m.diaCierre ?? DIA_CIERRE_DEFAULT}" style="width:64px;padding:4px" /></label>
-      <label>Vence el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaVencimiento" value="${m.diaVencimiento ?? ''}" placeholder="—" style="width:64px;padding:4px" /></label>
-      <span class="text-muted">Lo que compres hasta el cierre se paga el mes siguiente.</span>
-    </div>` : ''}
   `).join('');
 }
 
@@ -309,6 +248,7 @@ function renderMediosPago() {
 async function saveMediosPago() {
   configData.mediosPago = MEDIOS_PAGO.map(m => ({
     id: m.id, label: m.label, icon: m.icon || '', esTarjeta: !!m.esTarjeta, esCuenta: !!m.esCuenta,
+    ...(m.oculta ? { oculta: true } : {}),
     ...(m.diaCierre != null ? { diaCierre: m.diaCierre } : {}),
     ...(m.diaVencimiento != null ? { diaVencimiento: m.diaVencimiento } : {}),
   }));
@@ -327,7 +267,7 @@ async function renderSuscripciones() {
   const tarjetas = MEDIOS_PAGO.filter(m => m.esTarjeta);
   const categorias = CATEGORIAS_EGRESO.filter(c => !c.esTransferencia);
   if (!tarjetas.length) {
-    cont.innerHTML = `<div class="form-field__hint">Primero marcá alguna tarjeta en Medios de pago.</div>`;
+    cont.innerHTML = `<div class="form-field__hint">Primero agregá una tarjeta en Tarjetas de crédito.</div>`;
     return;
   }
   if (!suscripciones.length) {
@@ -385,7 +325,7 @@ function bindSuscripciones() {
   }
   $('#btn-add-suscripcion')?.addEventListener('click', async () => {
     const tarjeta = MEDIOS_PAGO.find(m => m.esTarjeta);
-    if (!tarjeta) { showToast('Primero marcá una tarjeta en Medios de pago', 'warning'); return; }
+    if (!tarjeta) { showToast('Primero agregá una tarjeta en Tarjetas de crédito', 'warning'); return; }
     suscripciones.push({ id: generateId(), descripcion: 'Nuevo débito', categoryId: 3, medio: tarjeta.id, moneda: 'USD', monto: 0, activo: true });
     await guardarSuscripciones(suscripciones);
     await renderSuscripciones();
@@ -588,150 +528,6 @@ function showFirstMergeModal() {
       overlay.remove();
       resolve(mode || null);
     });
-  });
-}
-
-// ─── RECURRING LIST (F5) ────────────────────────────────
-
-async function renderRecurringList() {
-  const container = $('#recurring-list');
-  if (!container) return;
-
-  let items = [];
-  try { items = await dbGetAll('recurring'); } catch { /* */ }
-
-  if (items.length === 0) {
-    container.innerHTML = `<div class="empty-state" style="padding:var(--space-4) 0">
-      <div class="empty-state__text" style="font-size:var(--font-size-sm)">No hay ítems recurrentes configurados.</div>
-    </div>`;
-  } else {
-    container.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:var(--space-2)">
-        ${items.map(r => {
-          const cat = r.categoryId ? CATEGORIAS_EGRESO.find(c => c.id === r.categoryId) : null;
-          return `
-            <div class="card" style="padding:var(--space-3);display:flex;justify-content:space-between;align-items:center">
-              <div>
-                <div style="font-weight:600;font-size:var(--font-size-sm)">
-                  ${r.tipo === 'egreso' ? '🏷️' : '💼'} ${r.descripcion}
-                </div>
-                <div style="font-size:var(--font-size-xs);color:var(--color-text-tertiary)">
-                  ${r.tipo === 'egreso' ? 'Egreso' : 'Ingreso'}${cat ? ` · ${cat.icon} ${cat.nombre}` : ''}
-                  ${r.proyectado ? ` · ${formatARS(r.proyectado)}` : ''}
-                </div>
-              </div>
-              <div style="display:flex;gap:var(--space-2);align-items:center">
-                <label class="toggle-switch" title="${r.activo !== false ? 'Activo' : 'Inactivo'}">
-                  <input type="checkbox" ${r.activo !== false ? 'checked' : ''} data-rec-id="${r.id}" class="rec-toggle">
-                  <span class="toggle-switch__slider"></span>
-                </label>
-                <button class="row-delete rec-delete" data-rec-id="${r.id}" title="Eliminar">✕</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-
-    // Toggle active/inactive
-    container.querySelectorAll('.rec-toggle').forEach(toggle => {
-      toggle.addEventListener('change', async () => {
-        const recId = toggle.dataset.recId;
-        const rec = await dbGet('recurring', recId);
-        if (rec) {
-          rec.activo = toggle.checked;
-          await dbPut('recurring', rec);
-          showToast(toggle.checked ? 'Recurrente activado' : 'Recurrente desactivado', 'info');
-        }
-      });
-    });
-
-    // Delete
-    container.querySelectorAll('.rec-delete').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        await dbDelete('recurring', btn.dataset.recId);
-        showToast('Recurrente eliminado', 'info');
-        renderRecurringList();
-      });
-    });
-  }
-
-  // Add recurring button
-  $('#btn-add-recurring')?.addEventListener('click', async () => {
-    const desc = prompt('Descripción del gasto/ingreso recurrente:');
-    if (!desc || !desc.trim()) return;
-    const tipo = confirm('¿Es un egreso? (OK = Egreso, Cancelar = Ingreso)') ? 'egreso' : 'ingreso';
-    let categoryId = null;
-    if (tipo === 'egreso') {
-      const catList = CATEGORIAS_EGRESO.map((c, i) => `${i + 1}. ${c.icon} ${c.nombre}`).join('\n');
-      const catIdx = parseInt(prompt(`Categoría:\n${catList}`, '1')) - 1;
-      if (catIdx >= 0 && catIdx < CATEGORIAS_EGRESO.length) {
-        categoryId = CATEGORIAS_EGRESO[catIdx].id;
-      }
-    }
-    const proy = parseNumber(prompt('Monto proyectado (0 si no aplica):', '0'));
-
-    const rec = {
-      id: `rec-${generateId()}`,
-      tipo,
-      categoryId,
-      descripcion: desc.trim(),
-      proyectado: proy,
-      activo: true,
-    };
-    await dbPut('recurring', rec);
-    showToast('Recurrente agregado 🔄', 'success');
-    renderRecurringList();
-  });
-
-  // Import from current month
-  $('#btn-import-recurring')?.addEventListener('click', async () => {
-    const año = configData?.año || 2026;
-    const mesActual = MESES[new Date().getMonth()];
-    const mk = mesKey(mesActual, año);
-    const month = await dbGet('months', mk);
-    if (!month) { showToast('No hay datos del mes actual', 'warning'); return; }
-
-    let added = 0;
-    const existing = await dbGetAll('recurring');
-    const existingDescs = existing.map(r => r.descripcion.toLowerCase());
-
-    // Ingresos
-    for (const item of month.ingresos) {
-      if (item.descripcion && !existingDescs.includes(item.descripcion.toLowerCase())) {
-        await dbPut('recurring', {
-          id: `rec-${generateId()}`,
-          tipo: 'ingreso',
-          categoryId: null,
-          descripcion: item.descripcion,
-          proyectado: item.proyectado || 0,
-          horasSemanales: item.horasSemanales || '',
-          horasMensuales: item.horasMensuales || '',
-          activo: true,
-        });
-        added++;
-      }
-    }
-
-    // Egresos
-    for (const [catId, catData] of Object.entries(month.egresos)) {
-      for (const item of (catData.items || [])) {
-        if (item.descripcion && !existingDescs.includes(item.descripcion.toLowerCase())) {
-          await dbPut('recurring', {
-            id: `rec-${generateId()}`,
-            tipo: 'egreso',
-            categoryId: parseInt(catId),
-            descripcion: item.descripcion,
-            proyectado: item.proyectado || 0,
-            activo: true,
-          });
-          added++;
-        }
-      }
-    }
-
-    showToast(`${added} ítems importados como recurrentes`, 'success');
-    renderRecurringList();
   });
 }
 
@@ -1059,57 +855,51 @@ function renderEmergenciaSelector() {
 // ─── EVENT LISTENERS ────────────────────────────────────
 
 function setupEventListeners() {
-  // Año
-  const yearInput = $('#config-year');
-  if (yearInput) {
-    yearInput.addEventListener('change', async () => {
-      configData.año = parseInt(yearInput.value) || 2026;
-      await dbPut('config', configData);
-      showToast('Año actualizado — recargá la página para ver los cambios', 'success');
-    });
-  }
-  
-  // Medios de pago: editar, marcar como tarjeta, eliminar y agregar.
+  // Tarjetas de crédito: renombrar, cierre y vencimiento, quitar y agregar.
   const mediosCont = $('#medios-pago-list');
+  const medioDe = (el) => MEDIOS_PAGO.find(m => m.id === el.closest('.medio-item')?.dataset.medioId);
   if (mediosCont) {
     mediosCont.addEventListener('change', async (e) => {
       const input = e.target.closest('[data-medio-field]');
       if (!input) return;
-      const idx = Number(input.closest('.medio-item')?.dataset.medioIdx);
-      const medio = MEDIOS_PAGO[idx];
+      const medio = medioDe(input);
       if (!medio) return;
       const field = input.dataset.medioField;
-      if (field === 'esTarjeta') { medio.esTarjeta = input.checked; await saveMediosPago(); renderMediosPago(); renderSuscripciones(); return; }
-      else if (field === 'diaCierre' || field === 'diaVencimiento') {
+      if (field === 'diaCierre' || field === 'diaVencimiento') {
         const n = Math.round(Number(input.value));
         medio[field] = n >= 1 && n <= 31 ? n : (field === 'diaCierre' ? DIA_CIERRE_DEFAULT : null);
+      } else if (field === 'label') {
+        medio.label = input.value.trim() || medio.label;
       }
-      else if (field === 'label') medio.label = input.value.trim() || medio.label;
-      else if (field === 'icon') medio.icon = input.value.trim();
       await saveMediosPago();
-      showToast('Medios de pago actualizados', 'success');
+      if (field === 'label') renderSuscripciones();
+      showToast('Tarjeta actualizada', 'success');
     });
 
     mediosCont.addEventListener('click', async (e) => {
       const del = e.target.closest('[data-medio-action="delete"]');
       if (!del) return;
-      const idx = Number(del.closest('.medio-item')?.dataset.medioIdx);
-      const medio = MEDIOS_PAGO[idx];
+      const medio = medioDe(del);
       if (!medio) return;
-      if (!confirm(`¿Eliminar "${medio.label}"? Los gastos ya cargados con este medio lo conservan.`)) return;
-      MEDIOS_PAGO.splice(idx, 1);
+      if (!confirm(`¿Quitar "${medio.label}"? Los gastos ya cargados con esta tarjeta quedan como están.`)) return;
+      // Se marca como "ya no es tarjeta" en vez de borrarla: los gastos viejos
+      // la siguen nombrando y así no pierden su etiqueta.
+      medio.esTarjeta = false;
+      medio.oculta = true;
       await saveMediosPago();
       renderMediosPago();
-      showToast('Medio de pago eliminado', 'info');
+      renderSuscripciones();
+      showToast('Tarjeta quitada', 'info');
     });
   }
 
   bindSuscripciones();
 
   $('#btn-add-medio')?.addEventListener('click', async () => {
-    MEDIOS_PAGO.push({ id: generateId(), label: 'Nuevo medio', icon: '💳', esTarjeta: false, esCuenta: true });
+    MEDIOS_PAGO.push({ id: generateId(), label: 'Nueva tarjeta', icon: '💳', esTarjeta: true, esCuenta: false, diaCierre: DIA_CIERRE_DEFAULT });
     await saveMediosPago();
     renderMediosPago();
+    renderSuscripciones();
     const ultimo = $('#medios-pago-list').lastElementChild?.querySelector('[data-medio-field="label"]');
     if (ultimo) { ultimo.focus(); ultimo.select(); }
   });
@@ -1140,64 +930,6 @@ function setupEventListeners() {
     });
   }
 
-  // Tasa propia de los pesos (la que paga la billetera/banco del usuario)
-  const tasaInput = $('#config-tasa-pesos');
-  if (tasaInput) {
-    tasaInput.addEventListener('change', async () => {
-      const val = tasaInput.value.trim();
-      if (val === '') {
-        delete configData.tasaPesosPropia;
-        await dbPut('config', configData);
-        showToast('Tasa propia borrada', 'info');
-        return;
-      }
-      const num = parseNumber(val);
-      if (num > 0) {
-        configData.tasaPesosPropia = num;
-        await dbPut('config', configData);
-        showToast(`Tu tasa: ${num}% TNA (${(num / 12).toFixed(2)}% mensual)`, 'success');
-      }
-    });
-  }
-
-  // Tasa propia de los dólares
-  const tasaUSDInput = $('#config-tasa-dolares');
-  if (tasaUSDInput) {
-    tasaUSDInput.addEventListener('change', async () => {
-      const val = tasaUSDInput.value.trim();
-      if (val === '') {
-        delete configData.tasaDolaresPropia;
-        await dbPut('config', configData);
-        showToast('Tasa en dólares borrada', 'info');
-        return;
-      }
-      const num = parseNumber(val);
-      if (num > 0) {
-        configData.tasaDolaresPropia = num;
-        await dbPut('config', configData);
-        showToast(`Tus dólares: ${num}% anual`, 'success');
-      }
-    });
-  }
-
-  // Dólar manual
-  const dolarInput = $('#config-dolar-manual');
-  if (dolarInput) {
-    dolarInput.addEventListener('change', async () => {
-      const val = dolarInput.value.trim();
-      if (val === '') {
-        await setDolarManual(null);
-        showToast('Override removido, usando API', 'success');
-      } else {
-        const num = parseNumber(val);
-        if (num > 0) {
-          await setDolarManual(num);
-          showToast(`Dólar manual: ${formatDolar(num)}`, 'success');
-        }
-      }
-    });
-  }
-  
   // Export JSON
   $('#action-export-json')?.addEventListener('click', async () => {
     try {
@@ -1331,23 +1063,7 @@ function setupEventListeners() {
     }
   });
   
-  // Portfolio Snapshot (mismo handler para el botón de "Datos" y el de "Cartera")
-  const doSnapshot = async () => {
-    try {
-      const { snapshotCurrentMonth } = await import('../services/portfolio-history.js');
-      const snap = await snapshotCurrentMonth();
-      if (snap) {
-        const mesCap = snap.mesId.charAt(0).toUpperCase() + snap.mesId.slice(1);
-        showToast(`📸 Snapshot de ${mesCap}: ${formatARS(snap.granTotalARS)} / ${formatUSD(snap.granTotalUSD)}`, 'success');
-      } else {
-        showToast('Cargá datos de cartera primero', 'warning');
-      }
-    } catch (err) {
-      showToast('Error: ' + err.message, 'error');
-    }
-  };
-  $('#action-snapshot')?.addEventListener('click', doSnapshot);
-  $('#btn-snapshot-cartera')?.addEventListener('click', doSnapshot);
+
 
   // Resetear datos (destructivo, doble confirmación)
   $('#action-reset-data')?.addEventListener('click', async () => {

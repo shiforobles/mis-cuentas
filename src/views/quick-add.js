@@ -18,7 +18,7 @@ import { suggestItemsFromNote, defaultPeriodo, pendienteDeItem, buildItemInfo, n
 import { getProyectos, proyectoParaFecha } from '../services/projects.js';
 import { formatARS, formatUSD, parseNumber } from '../utils/format.js';
 import { mesKeyFromDate, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
-import { CATEGORIAS_EGRESO, MEDIOS_PAGO, MEDIO_PAGO_DEFAULT, CATEGORIAS_TRANSFERENCIA_IDS, esMedioTarjeta } from '../utils/constants.js';
+import { CATEGORIAS_EGRESO, MEDIO_PAGO_DEFAULT, CATEGORIAS_TRANSFERENCIA_IDS, esMedioTarjeta, opcionesMedioPago, opcionMedioPara } from '../utils/constants.js';
 import { planCompraTarjeta, diaCierreDe } from '../services/tarjeta.js';
 import { guardarCompraTarjeta } from '../services/tarjeta-store.js';
 import { $, showToast, generateId, escapeHtml, confirmar, pedirTexto } from '../utils/helpers.js';
@@ -35,7 +35,7 @@ const CATEGORIA_INVERSION_ID = 8;
 function readUltimoMedioPago() {
   try {
     const v = localStorage.getItem('misCuentas.ultimoMedioPago');
-    return MEDIOS_PAGO.some(m => m.id === v) ? v : MEDIO_PAGO_DEFAULT;
+    return opcionMedioPara(v) || MEDIO_PAGO_DEFAULT;
   } catch { return MEDIO_PAGO_DEFAULT; }
 }
 
@@ -169,10 +169,10 @@ export async function renderQuickAdd(query = {}) {
         <!-- Medio de pago (solo egresos): separa el CÓMO del QUÉ -->
         <div id="qa-medio-pago" style="display:none;margin-bottom:var(--space-4)">
           <label style="display:block;font-size:var(--font-size-sm);font-weight:600;color:var(--color-text-secondary);margin-bottom:var(--space-2)">
-            ¿Cómo lo pagaste?
+            ¿Con tarjeta de crédito?
           </label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2)" id="qa-medio-grid">
-            ${MEDIOS_PAGO.map(m => `
+            ${opcionesMedioPago().map(m => `
               <button type="button" class="btn btn--secondary qa-medio-btn" data-medio="${m.id}"
                       style="padding:var(--space-2);display:flex;align-items:center;gap:var(--space-2);justify-content:center;font-size:var(--font-size-xs)">
                 <span>${m.icon}</span><span>${m.label}</span>
@@ -355,7 +355,7 @@ async function renderSuggestions() {
     btn.addEventListener('click', async () => {
       const s = sugs[Number(btn.dataset.i)];
       flowState.itemDesc = s.descripcion;
-      if (s.ultimoMedioPago && MEDIOS_PAGO.some(m => m.id === s.ultimoMedioPago)) flowState.medioPago = s.ultimoMedioPago;
+      if (s.ultimoMedioPago) flowState.medioPago = opcionMedioPara(s.ultimoMedioPago) || flowState.medioPago;
       await goToItemStep(s.categoryId);
     });
   });

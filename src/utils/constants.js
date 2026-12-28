@@ -195,6 +195,45 @@ export function esMedioTarjeta(medioId) {
   return MEDIOS_PAGO.find(m => m.id === medioId)?.esTarjeta === true;
 }
 
+/**
+ * Opción única para todo lo que no es tarjeta de crédito (efectivo, débito,
+ * billeteras). Para la app solo importa si un gasto va o no a un resumen de
+ * tarjeta: el resto de los medios quedan guardados en los datos viejos, pero
+ * ya no se eligen uno por uno.
+ */
+export const MEDIO_SIN_TARJETA = { id: MEDIO_PAGO_DEFAULT, label: 'Sin tarjeta', icon: '💵', esTarjeta: false };
+
+/** Tarjetas de crédito configuradas. */
+export function tarjetasConfiguradas(medios = MEDIOS_PAGO) {
+  return medios.filter(m => m?.esTarjeta === true);
+}
+
+/** Opciones que se muestran al cargar o corregir un gasto: "Sin tarjeta" + cada tarjeta. */
+export function opcionesMedioPago(medios = MEDIOS_PAGO) {
+  return [MEDIO_SIN_TARJETA, ...tarjetasConfiguradas(medios)];
+}
+
+/**
+ * Qué opción mostrar como elegida para un medio guardado: la tarjeta si es
+ * tarjeta, "Sin tarjeta" para cualquier otro (Mercado Pago, débito, efectivo…).
+ * Devuelve '' si no hay medio cargado.
+ */
+export function opcionMedioPara(medioId, medios = MEDIOS_PAGO) {
+  if (!medioId) return '';
+  return medios.find(m => m.id === medioId)?.esTarjeta === true ? medioId : MEDIO_SIN_TARJETA.id;
+}
+
+/**
+ * Medio a guardar cuando se elige una opción: si se elige "Sin tarjeta" y el
+ * gasto ya tenía un medio que no es tarjeta, se conserva el original (no se
+ * pisa "Mercado Pago" con "Efectivo").
+ */
+export function medioAGuardar(opcion, anterior, medios = MEDIOS_PAGO) {
+  if (!opcion) return null;
+  if (opcion === MEDIO_SIN_TARJETA.id && anterior && medios.find(m => m.id === anterior)?.esTarjeta !== true) return anterior;
+  return opcion;
+}
+
 /** Etiqueta legible de un medio de pago (con ícono). */
 export function labelMedioPago(medioId) {
   const m = MEDIOS_PAGO.find(x => x.id === medioId);

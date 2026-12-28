@@ -62,9 +62,10 @@ export async function renderTabPatrimonio(panel) {
   const tasa = await getTasaPlazoFijo();
   const inflUltimoMensual = (() => { let v = null; inflMensual.forEach(x => { if (x != null) v = x; }); return v; })();
   const mejorMensual = tasa?.mejor ? tnaAMensual(tasa.mejor.tna) : null;
-  // Tasa propia (la que realmente le pagan al usuario). Si no la cargó, se
-  // evalúa contra la mejor del mercado como referencia.
-  const tnaPropia = Number(configData?.tasaPesosPropia) || null;
+  // Tasa de referencia automática: el promedio del plazo fijo minorista, que
+  // anda cerca de lo que pagan las billeteras (Mercado Pago, Personal Pay).
+  // Ya no se carga a mano en Config: nadie la actualiza y quedaba vieja.
+  const tnaPropia = tasa?.promedioTNA || null;
   const propiaMensual = tnaPropia ? tnaAMensual(tnaPropia) : null;
   const tasaUsada = propiaMensual ?? mejorMensual;
   const tasaVsInflacion = tasaUsada != null && inflUltimoMensual != null ? tasaUsada - inflUltimoMensual : null;
@@ -79,7 +80,9 @@ export async function renderTabPatrimonio(panel) {
 
   // Rendimiento de los dólares contra la inflación de EE.UU. (la vara real
   // para la plata dolarizada: el dólar quieto también pierde poder de compra).
-  const tnaUSD = Number(configData?.tasaDolaresPropia) || null;
+  // Sin tasa en dólares cargada a mano: la tarjeta de "tus dólares" ya no se
+  // muestra (esos dólares están invertidos y su rendimiento se ve en Cartera).
+  const tnaUSD = null;
   const dolaresEnCartera = Object.values(portfolioData?.liquidez || {})
     .filter(i => (i.moneda || 'ARS') === 'USD')
     .reduce((s, i) => s + (Number(i.monto) || 0), 0);
@@ -192,11 +195,11 @@ export async function renderTabPatrimonio(panel) {
       <h3 class="card__title"><span class="card__title-icon">🏦</span> Tus pesos vs la inflación</h3>
       <div class="dashboard-grid">
         <div>
-          <div style="font-size:var(--font-size-xs);color:var(--color-text-tertiary)">${propiaMensual != null ? 'LA TASA QUE TE PAGAN' : 'MEJOR TASA DEL MERCADO (PLAZO FIJO)'}</div>
+          <div style="font-size:var(--font-size-xs);color:var(--color-text-tertiary)">${propiaMensual != null ? 'LO QUE RINDEN HOY TUS PESOS (PROMEDIO)' : 'MEJOR TASA DEL MERCADO (PLAZO FIJO)'}</div>
           <div style="font-size:var(--font-size-xl);font-weight:800">${formatPercent(tasaUsada, 2)} <span style="font-size:var(--font-size-sm);font-weight:500" class="text-muted">mensual · ${formatPercent(propiaMensual != null ? tnaPropia : tasa.mejor.tna, 1)} TNA</span></div>
           <div style="font-size:var(--font-size-xs);color:var(--color-text-muted)">${propiaMensual != null
             ? `Mejor del mercado: ${formatPercent(mejorMensual, 2)}/mes (${tasa.mejor.entidad})`
-            : `${tasa.mejor.entidad} · promedio del mercado ${formatPercent(tnaAMensual(tasa.promedioTNA), 2)}/mes · <em>cargá tu tasa en Configuración</em>`}</div>
+            : `${tasa.mejor.entidad}`}</div>
         </div>
         <div>
           <div style="font-size:var(--font-size-xs);color:var(--color-text-tertiary)">CONTRA LA INFLACIÓN DEL ÚLTIMO MES (${formatPercent(inflUltimoMensual)})</div>
@@ -212,9 +215,9 @@ export async function renderTabPatrimonio(panel) {
       </div>
       ${vsMejor != null && vsMejor < -0.05 && pesosEnRiesgo > 0 ? `
         <div style="margin-top:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--radius-sm);background:var(--color-warning-bg, rgba(217,119,6,.12));border:1px solid var(--color-warning-text, #d97706);font-size:var(--font-size-xs);color:var(--color-text-secondary)">
-          Estás <strong>${formatPercent(Math.abs(vsMejor), 2)}/mes</strong> por debajo de la mejor tasa disponible. Sobre ${formatARS(pesosEnRiesgo)} eso es <strong>${formatARS(Math.abs(costoNoMoverse))}/mes</strong> (${formatARS(Math.abs(costoNoMoverse) * 12)} al año) que dejás de ganar por la comodidad de tenerlos donde están.
+          La mejor tasa disponible paga <strong>${formatPercent(Math.abs(vsMejor), 2)}/mes</strong> más que el promedio. Sobre ${formatARS(pesosEnRiesgo)} serían <strong>${formatARS(Math.abs(costoNoMoverse))}/mes</strong> (${formatARS(Math.abs(costoNoMoverse) * 12)} al año), si te conviene moverlos.
         </div>` : ''}
-      <div style="font-size:var(--font-size-xs);color:var(--color-text-muted);margin-top:var(--space-2)">Referencia: mejor plazo fijo minorista publicado por el BCRA. Tu tasa se edita en Configuración → Tus pesos.</div>
+      <div style="font-size:var(--font-size-xs);color:var(--color-text-muted);margin-top:var(--space-2)">Automático: promedio y mejor plazo fijo minorista publicados por el BCRA (las billeteras pagan parecido al promedio).</div>
     </div>` : ''}
 
     <!-- Tus dólares vs la inflación de EE.UU. -->

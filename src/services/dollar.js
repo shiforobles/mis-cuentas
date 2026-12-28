@@ -309,8 +309,9 @@ export async function getDolarCCL(monthKey) {
     if (prior) return prior;
   }
 
-  // 5. Global (solo estimación: meses futuros sin historia)
-  if (config?.dolarCCLManual != null) return config.dolarCCLManual;
+  // 5. Global (solo estimación: meses futuros sin historia). El override
+  // manual global (config.dolarCCLManual) ya no se usa: el dólar es siempre
+  // automático; para corregir un mes puntual está "Editar" en la vista Mes.
   return config?.dolarCCL || 1488.8;
 }
 
@@ -320,7 +321,6 @@ export async function getDolarCCL(monthKey) {
  */
 export async function getDolarActual() {
   const config = await dbGet('config', 'global');
-  if (config?.dolarCCLManual != null) return config.dolarCCLManual;
   return config?.dolarCCL || 1488.8;
 }
 
