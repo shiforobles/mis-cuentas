@@ -48,7 +48,13 @@ const GASTOS = [
 ];
 
 export async function seedDemoIfEmpty() {
-  if (await dbGet('config', 'global')) return false;
+  const existente = await dbGet('config', 'global');
+  if (existente) {
+    // Demo ya abierta antes en este navegador: suma solo las compras con
+    // tarjeta si todavía no estaban (una vez).
+    if (!existente.demoTarjetas) await seedDemoTarjetas();
+    return false;
+  }
   const rand = rng(20261228);
   const hoy = new Date();
   const mesesHasta = hoy.getFullYear() > AÑO ? 12 : (hoy.getFullYear() === AÑO ? hoy.getMonth() + 1 : 0);
@@ -159,6 +165,7 @@ async function seedDemoTarjetas() {
     { id: 'debito', label: 'Transferencia / Débito', icon: '🏦', esTarjeta: false, esCuenta: true },
     { id: 'efectivo', label: 'Efectivo', icon: '💵', esTarjeta: false, esCuenta: false },
   ];
+  config.demoTarjetas = true;
   await dbPut('config', config);
   const { aplicarMediosPago } = await import('../utils/constants.js');
   aplicarMediosPago(config.mediosPago);
