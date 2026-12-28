@@ -13,7 +13,7 @@ import {
   findPossibleDuplicates, suggestItemsFromNote, defaultPeriodo,
   pendienteDeItem, buildItemInfo, normalizarTexto,
 } from './tx-helpers.js';
-import { buildMonthItems } from '../db/month-template.js';
+import { buildMonthItems, copiarDesdeMes } from '../db/month-template.js';
 import {
   calcResumenAnual, calcCategoriasAnual, calcItemsQueMasCambiaron,
   calcPrecisionPresupuesto, calcIngresosPorFuente, calcIngresosPorPeriodo,
@@ -201,5 +201,42 @@ describe('buildItemInfo', () => {
     const info = buildItemInfo([{ id: 'enero-2026', ingresos: [{ id: 'i', descripcion: 'G' }], egresos: { 3: { items: [{ id: 'e', descripcion: 'X' }] } } }]);
     expect(info.get('i')).toMatchObject({ categoryId: null, mesId: 'enero-2026' });
     expect(info.get('e')).toMatchObject({ categoryId: 3 });
+  });
+});
+
+describe('copiar desde otro mes', () => {
+  const origen = () => ({
+    ingresos: [{ descripcion: 'Guardias', proyectado: 900, real: 1100, horasMensuales: '96hs' }, { descripcion: 'Bono', proyectado: 0, real: 300 }],
+    egresos: {
+      1: { items: [{ descripcion: 'Alquiler', proyectado: 500, real: 520 }, { descripcion: 'Luz', proyectado: 20, real: 0 }, { descripcion: '♻️ Recuperados', proyectado: 0, real: 9 }] },
+      6: { items: [{ descripcion: 'Regalos fiestas', proyectado: 0, real: 250 }] },
+    },
+  });
+  const destino = () => ({
+    ingresos: [{ id: 'g', descripcion: 'guardias', proyectado: 900, real: 50 }],
+    egresos: { 1: { items: [{ id: 'a', descripcion: 'Alquiler', proyectado: 500, real: 0 }, { id: 'l', descripcion: 'Luz', proyectado: 22, real: 0 }] } },
+  });
+
+  it('reales → proyectado (dic 2026 → ene 2027), sin tocar lo real del destino', () => {
+    const d = destino();
+    const r = copiarDesdeMes(d, origen(), 'reales', newId);
+    expect(d.ingresos[0]).toMatchObject({ proyectado: 1100, real: 50 });
+    expect(d.egresos[1].items.find(i => i.descripcion === 'Alquiler').proyectado).toBe(520);
+    expect(d.egresos[1].items.find(i => i.descripcion === 'Luz').proyectado).toBe(22); // sin real: queda
+    expect(d.ingresos.find(i => i.descripcion === 'Bono')).toMatchObject({ proyectado: 300, real: 0 });
+    expect(d.egresos[6].items[0]).toMatchObject({ descripcion: 'Regalos fiestas', proyectado: 250, real: 0 });
+    expect(d.egresos[1].items.some(i => i.descripcion === '♻️ Recuperados')).toBe(false);
+    expect(r).toEqual({ agregados: 2, actualizados: 2 });
+  });
+
+  it('proyectados y solo estructura no pisan lo existente', () => {
+    const d = destino();
+    copiarDesdeMes(d, origen(), 'projected', newId);
+    expect(d.egresos[1].items.find(i => i.descripcion === 'Alquiler').proyectado).toBe(500);
+    expect(d.egresos[6].items[0].proyectado).toBe(0);
+    const e = destino();
+    const r = copiarDesdeMes(e, origen(), 'structure', newId);
+    expect(e.ingresos.find(i => i.descripcion === 'Bono').proyectado).toBe(0);
+    expect(r.actualizados).toBe(0);
   });
 });

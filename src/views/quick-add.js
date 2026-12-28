@@ -362,7 +362,7 @@ function startFlow(type) {
   $('#qa-note-input').placeholder = type === 'egreso' ? '¿Qué fue? (opcional, ej: super Coto)' : 'Nota (opcional, ej: liquidación noviembre)';
 
   showStep(1);
-  setTimeout(() => $('#qa-amount-input').focus(), 100);
+  setTimeout(() => $('#qa-amount-input')?.focus(), 100);
 }
 
 function showStep(stepNum) {
