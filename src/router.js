@@ -14,15 +14,18 @@ let routeCallback = null;
  *   #/dashboard
  *   #/mes/enero
  *   #/config
- * @returns {{ view: string, param: string|null }}
+ * @returns {{ view: string, param: string|null, query: Object }}
  */
 function parseHash() {
-  const hash = window.location.hash.replace('#/', '') || ROUTES.QUICK_ADD;
+  const raw = window.location.hash.replace('#/', '') || ROUTES.QUICK_ADD;
+  // Parámetros tipo "#/quick-add?tipo=gasto" (atajos del ícono de la app).
+  const [hash, qs] = raw.split('?');
   const parts = hash.split('/');
   
   return {
     view: parts[0] || ROUTES.QUICK_ADD,
     param: parts[1] || null,
+    query: Object.fromEntries(new URLSearchParams(qs || '')),
   };
 }
 

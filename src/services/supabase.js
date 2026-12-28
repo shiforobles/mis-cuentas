@@ -27,6 +27,7 @@ let client = null;
  * @returns {boolean}
  */
 export function isSupabaseConfigured() {
+  if (import.meta.env.VITE_DEMO) return false; // la demo nunca sincroniza
   return Boolean(URL && PUBLIC_KEY);
 }
 

@@ -288,6 +288,8 @@ export const ROUTES = {
   SETTINGS: 'config',
   SEARCH: 'buscar',
   COMPARE: 'comparar',
+  ANUAL: 'anual',
+  PROYECTOS: 'proyectos',
 };
 
 /**

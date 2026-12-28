@@ -11,10 +11,13 @@ import {
   calcRestante, calcIngresosUSD, calcDistribucionIdeal, calcTotalHoras,
   calcTotalMovimientosCapital, calcTotalPagosTarjeta, calcConsumosTarjeta
 } from '../services/calculations.js';
-import { getTransactionsForItem, deleteTransaction } from '../services/transactions.js';
+import { getTransactionsForItem, deleteTransaction, saveTransaction, findDuplicatesFor } from '../services/transactions.js';
+import { pendienteDeItem, defaultPeriodo, buildItemInfo } from '../services/tx-helpers.js';
+import { getProyectos } from '../services/projects.js';
+import { monthRange, defaultDateForMonth, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
 import { formatARS, formatUSD, formatPercent, formatHours, parseNumber, parseHours } from '../utils/format.js';
 import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey } from '../utils/constants.js';
-import { $, $$, createElement, debounce, generateId, showToast, clearElement } from '../utils/helpers.js';
+import { $, $$, createElement, debounce, generateId, showToast, clearElement, escapeHtml, confirmar } from '../utils/helpers.js';
 import { navigate } from '../router.js';
 
 let currentMonth = null; // mesId sin año (ej: 'mayo')
@@ -1106,6 +1109,14 @@ async function saveMonthData() {
 }
 
 // ─── MODAL DE TRANSACCIONES ──────────────────────────────
+/**
+ * Detalle de lo real de un ítem: lista de movimientos, editar, borrar y
+ * cargar uno nuevo EN ESTE MES (antes "Agregar +" mandaba a la carga rápida,
+ * que siempre guardaba en el mes actual).
+ *
+ * Si el ítem tiene proyectado, muestra cuánto falta cobrar/pagar y permite
+ * registrarlo en un toque, o cargar un pago parcial.
+ */
 async function openTransactionModal(item, categoryId, type) {
   const existingModal = document.getElementById('tx-modal');
   if (existingModal) existingModal.remove();
@@ -1116,38 +1127,193 @@ async function openTransactionModal(item, categoryId, type) {
   });
   
   modal.innerHTML = `
-    <div class="modal__content" style="max-width:500px;width:95%">
+    <div class="modal__content" style="max-width:520px;width:95%">
       <div class="modal__header">
-        <h3 class="modal__title">Detalle Real: ${item.descripcion}</h3>
+        <h3 class="modal__title">Detalle Real: ${escapeHtml(item.descripcion)}</h3>
         <button class="modal__close" id="btn-close-tx">✕</button>
       </div>
-      <div class="modal__body" id="tx-modal-body">
-        <div style="text-align:center;padding:var(--space-4)">Cargando transacciones...</div>
+      <div class="modal__body">
+        <div id="tx-modal-progress"></div>
+        <div id="tx-modal-form"></div>
+        <div id="tx-modal-body">
+          <div style="text-align:center;padding:var(--space-4)">Cargando transacciones...</div>
+        </div>
       </div>
       <div class="modal__footer" style="display:flex;justify-content:space-between;align-items:center">
-        <div style="font-weight:600">Total: ${formatARS(item.real)}</div>
+        <div style="font-weight:600" id="tx-modal-total">Total: ${formatARS(item.real)}</div>
         <button class="btn btn--primary" id="btn-add-tx-modal">Agregar +</button>
       </div>
     </div>
   `;
   
   document.body.appendChild(modal);
-  
-  // Close on clicking overlay background
   modal.addEventListener('click', (e) => {
     if (e.target === modal) modal.remove();
   });
-  
   $('#btn-close-tx').addEventListener('click', () => modal.remove());
+  $('#btn-add-tx-modal').addEventListener('click', () => renderTxForm(item, categoryId, type, null));
   
-  // Agregar atajo al Quick Add
-  $('#btn-add-tx-modal').addEventListener('click', () => {
-    modal.remove();
-    navigate('quick-add'); 
-  });
-  
-  // Load transactions
+  renderTxProgress(item, categoryId, type);
   await loadTransactionsInModal(item, categoryId, type);
+}
+
+/** Barra "cobrado/pagado X de Y" + botón para registrar lo pendiente. */
+function renderTxProgress(item, categoryId, type) {
+  const wrap = $('#tx-modal-progress');
+  if (!wrap) return;
+  const proy = Number(item.proyectado) || 0;
+  if (proy <= 0) { wrap.innerHTML = ''; return; }
+  const real = Number(item.real) || 0;
+  const pend = pendienteDeItem(item);
+  const pct = Math.min(100, Math.round((real / proy) * 100));
+  const verbo = type === 'ingreso' ? 'Cobrado' : 'Pagado';
+  wrap.innerHTML = `
+    <div style="margin-bottom:var(--space-4)">
+      <div style="display:flex;justify-content:space-between;font-size:var(--font-size-sm);margin-bottom:var(--space-1)">
+        <span>${verbo} ${formatARS(real)} de ${formatARS(proy)}</span>
+        <span class="text-muted">${pct}%</span>
+      </div>
+      <div style="height:8px;background:var(--color-border);border-radius:4px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:${pct >= 100 ? 'var(--color-success)' : 'var(--color-primary)'}"></div>
+      </div>
+      ${pend > 0 ? `
+        <div style="display:flex;gap:var(--space-2);margin-top:var(--space-3)">
+          <button class="btn btn--success btn--sm" id="btn-tx-pendiente" style="flex:1">
+            ✓ ${type === 'ingreso' ? 'Cobré' : 'Pagué'} lo que falta (${formatARS(pend)})
+          </button>
+          <button class="btn btn--secondary btn--sm" id="btn-tx-parcial">Parcial…</button>
+        </div>` : ''}
+    </div>`;
+  $('#btn-tx-pendiente')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    await guardarDesdeModal(item, categoryId, type, {
+      amount: pend,
+      date: dateInputToISO(defaultDateForMonth(currentMonthKey)),
+      note: '',
+      periodo: type === 'ingreso' ? await periodoPropuesto(item) : null,
+    });
+  });
+  $('#btn-tx-parcial')?.addEventListener('click', () => renderTxForm(item, categoryId, type, null, pend));
+}
+
+/** Período trabajado propuesto para un ingreso (según cobros anteriores). */
+async function periodoPropuesto(item) {
+  const [txs, months] = await Promise.all([dbGetAll('transactions'), dbGetAll('months')]);
+  const p = defaultPeriodo(txs, buildItemInfo(months), item.descripcion, currentMonthKey);
+  return p === currentMonthKey ? null : p;
+}
+
+/**
+ * Formulario para cargar (tx = null) o editar un movimiento de este ítem.
+ * La fecha queda limitada al mes que estás mirando.
+ */
+async function renderTxForm(item, categoryId, type, tx, montoSugerido = null) {
+  const wrap = $('#tx-modal-form');
+  if (!wrap) return;
+  const { min, max } = monthRange(currentMonthKey);
+  const fecha = tx ? toDateInputValue(tx.date) : defaultDateForMonth(currentMonthKey);
+  const proyectos = (await getProyectos()).filter(p => p.activo !== false || p.id === tx?.proyectoId);
+  const periodo = type === 'ingreso'
+    ? (tx ? (tx.periodo || currentMonthKey) : ((await periodoPropuesto(item)) || currentMonthKey))
+    : null;
+  const opcionesPeriodo = [0, -1, -2, -3].map(n => shiftMesKey(currentMonthKey, n));
+  if (periodo && !opcionesPeriodo.includes(periodo)) opcionesPeriodo.push(periodo);
+  const monto = tx ? tx.amount : (montoSugerido || '');
+
+  wrap.innerHTML = `
+    <div class="card" style="padding:var(--space-3);margin-bottom:var(--space-4);border:1px solid var(--color-primary)">
+      <div style="font-weight:600;margin-bottom:var(--space-2)">${tx ? '✏️ Editar movimiento' : `➕ Nuevo movimiento en ${MESES_LABEL[MESES.indexOf(currentMonth)]}`}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2)">
+        <input type="text" inputmode="numeric" id="txf-monto" class="form-field__input" placeholder="Monto" value="${monto ? new Intl.NumberFormat('es-AR').format(monto) : ''}">
+        <input type="date" id="txf-fecha" class="form-field__input" min="${min}" max="${max}" value="${fecha}">
+        <input type="text" id="txf-nota" class="form-field__input" placeholder="Nota (opcional)" value="${escapeHtml(tx?.note || '')}" style="grid-column:1 / -1">
+        ${type === 'egreso' ? `
+          <select id="txf-medio" class="form-field__input">
+            <option value="">Medio de pago…</option>
+            ${MEDIOS_PAGO.map(m => `<option value="${m.id}" ${tx?.medioPago === m.id ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}
+          </select>
+          ${proyectos.length ? `<select id="txf-proyecto" class="form-field__input">
+            <option value="">Sin proyecto</option>
+            ${proyectos.map(p => `<option value="${p.id}" ${tx?.proyectoId === p.id ? 'selected' : ''}>${p.icon || '🧳'} ${escapeHtml(p.nombre)}</option>`).join('')}
+          </select>` : ''}
+        ` : `
+          <label style="grid-column:1 / -1;font-size:var(--font-size-xs);color:var(--color-text-secondary)">¿De qué mes es este trabajo?
+            <select id="txf-periodo" class="form-field__input" style="width:100%;margin-top:4px">
+              ${opcionesPeriodo.map(k => `<option value="${k}" ${k === periodo ? 'selected' : ''}>${labelMesKey(k)}${k === currentMonthKey ? ' (el mismo mes)' : ''}</option>`).join('')}
+            </select>
+          </label>
+        `}
+      </div>
+      <div style="display:flex;gap:var(--space-2);justify-content:flex-end;margin-top:var(--space-3)">
+        <button class="btn btn--ghost btn--sm" id="txf-cancel">Cancelar</button>
+        <button class="btn btn--primary btn--sm" id="txf-save">${tx ? 'Guardar cambios' : 'Guardar'}</button>
+      </div>
+    </div>`;
+
+  const montoInput = $('#txf-monto');
+  montoInput.addEventListener('input', (e) => {
+    const raw = e.target.value.replace(/\D/g, '');
+    e.target.value = raw ? new Intl.NumberFormat('es-AR').format(Number(raw)) : '';
+  });
+  if (!tx) montoInput.focus();
+  $('#txf-cancel').addEventListener('click', () => { wrap.innerHTML = ''; });
+  $('#txf-save').addEventListener('click', async () => {
+    const amount = parseNumber(montoInput.value);
+    if (amount <= 0) { showToast('Ingresá un monto válido', 'warning'); return; }
+    const f = $('#txf-fecha').value || fecha;
+    if (f < min || f > max) { showToast(`La fecha tiene que ser de ${MESES_LABEL[MESES.indexOf(currentMonth)]}`, 'warning'); return; }
+    const per = $('#txf-periodo')?.value || null;
+    await guardarDesdeModal(item, categoryId, type, {
+      id: tx?.id,
+      amount,
+      date: dateInputToISO(f),
+      note: $('#txf-nota').value.trim(),
+      medioPago: $('#txf-medio')?.value || null,
+      proyectoId: $('#txf-proyecto')?.value || null,
+      periodo: per && per !== currentMonthKey ? per : null,
+      carteraLink: tx?.carteraLink ? { section: tx.carteraLink.section, key: tx.carteraLink.key } : null,
+      createdAt: tx?.createdAt,
+    });
+  });
+}
+
+/** Guarda (alta o edición) un movimiento del ítem en el mes que se está viendo. */
+async function guardarDesdeModal(item, categoryId, type, datos) {
+  const dups = await findDuplicatesFor({ id: datos.id, itemId: item.id, amount: datos.amount, date: datos.date });
+  if (dups.length) {
+    const d = dups[0];
+    if (!(await confirmar(`Ya hay ${formatARS(d.amount)} cargado en este ítem el ${new Date(d.date).toLocaleDateString('es-AR')}${d.note ? ` (“${d.note}”)` : ''}.\n\n¿Lo guardo igual?`, { ok: 'Guardar igual' }))) return;
+  }
+  await saveTransaction({
+    ...datos,
+    mesId: currentMonthKey,
+    type,
+    categoryId,
+    itemId: item.id,
+  });
+  showToast(datos.id ? 'Movimiento actualizado' : 'Movimiento guardado', 'success');
+  await refrescarItemDesdeDB(item, categoryId, type);
+}
+
+/** Relee el ítem de la base y actualiza el modal, la fila y los totales. */
+async function refrescarItemDesdeDB(item, categoryId, type) {
+  monthData = await dbGet('months', currentMonthKey);
+  const lista = type === 'ingreso' ? monthData.ingresos : (monthData.egresos[categoryId]?.items || []);
+  const fresco = lista.find(i => i.id === item.id);
+  item.real = fresco ? fresco.real : 0;
+
+  const form = $('#tx-modal-form');
+  if (form) form.innerHTML = '';
+  const total = $('#tx-modal-total');
+  if (total) total.textContent = `Total: ${formatARS(item.real)}`;
+  renderTxProgress(item, categoryId, type);
+  await loadTransactionsInModal(item, categoryId, type);
+  refreshAfterEdit();
+  const tr = document.querySelector(`tr[data-id="${item.id}"]`);
+  if (tr) {
+    const display = tr.querySelector('.editable-cell__display[style*="cursor: pointer"]');
+    if (display) display.textContent = formatARS(item.real);
+  }
 }
 
 async function loadTransactionsInModal(item, categoryId, type) {
@@ -1166,6 +1332,7 @@ async function loadTransactionsInModal(item, categoryId, type) {
   }
   
   const esGasto = type === 'egreso';
+  const proyectos = await getProyectos();
   body.innerHTML = `
     <table class="data-table">
       <thead>
@@ -1178,10 +1345,16 @@ async function loadTransactionsInModal(item, categoryId, type) {
         </tr>
       </thead>
       <tbody>
-        ${txs.map(t => `
+        ${txs.map(t => {
+          const proy = t.proyectoId ? proyectos.find(p => p.id === t.proyectoId) : null;
+          const extra = [
+            t.periodo && t.periodo !== t.mesId ? `<span class="badge" style="font-size:10px">trabajo de ${labelMesKey(t.periodo)}</span>` : '',
+            proy ? `<span class="badge" style="font-size:10px">${proy.icon || '🧳'} ${escapeHtml(proy.nombre)}</span>` : '',
+          ].filter(Boolean).join(' ');
+          return `
           <tr>
             <td class="text-muted" style="font-size:var(--font-size-xs)">${new Date(t.date).toLocaleDateString('es-AR')}</td>
-            <td>${t.note || '—'}</td>
+            <td>${escapeHtml(t.note || '—')} ${extra}</td>
             ${esGasto ? `<td>
               <select class="form-field__input sel-medio" data-id="${t.id}" style="padding:2px 4px;font-size:var(--font-size-xs);width:auto">
                 <option value="">— sin cargar —</option>
@@ -1189,11 +1362,12 @@ async function loadTransactionsInModal(item, categoryId, type) {
               </select>
             </td>` : ''}
             <td class="text-right font-semibold">${formatARS(t.amount)}</td>
-            <td class="text-right">
+            <td class="text-right" style="white-space:nowrap">
+              <button class="row-delete btn-edit-tx" data-id="${t.id}" title="Editar" style="opacity:1">✏️</button>
               <button class="row-delete btn-delete-tx" data-id="${t.id}" title="Eliminar">✕</button>
             </td>
-          </tr>
-        `).join('')}
+          </tr>`;
+        }).join('')}
       </tbody>
     </table>
   `;
@@ -1210,32 +1384,22 @@ async function loadTransactionsInModal(item, categoryId, type) {
       renderEgresos(); // refresca el panel de control de tarjeta
     });
   });
+
+  body.querySelectorAll('.btn-edit-tx').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tx = txs.find(t => t.id === btn.dataset.id);
+      if (tx) renderTxForm(item, categoryId, type, tx);
+    });
+  });
   
   body.querySelectorAll('.btn-delete-tx').forEach(btn => {
     btn.addEventListener('click', async () => {
-      if (confirm('¿Eliminar esta transacción?')) {
-        const tId = btn.dataset.id;
-        const tx = txs.find(t => t.id === tId);
+      if (await confirmar('¿Eliminar esta transacción?', { ok: 'Eliminar', peligro: true })) {
+        const tx = txs.find(t => t.id === btn.dataset.id);
         if (tx) {
           btn.textContent = '...';
           await deleteTransaction(tx);
-          // Reload monthData as item.real changed
-          monthData = await dbGet('months', currentMonthKey);
-          // Find updated item to show new total
-          const updatedTxs = await getTransactionsForItem(item.id);
-          item.real = updatedTxs.reduce((sum, x) => sum + x.amount, 0);
-          
-          await loadTransactionsInModal(item, categoryId, type);
-          
-          // Re-render UI
-          document.querySelector('#tx-modal .modal__footer div').textContent = `Total: ${formatARS(item.real)}`;
-          refreshAfterEdit();
-          // Update the table cell
-          const tr = document.querySelector(`tr[data-id="${item.id}"]`);
-          if (tr) {
-            const display = tr.querySelector('.editable-cell__display[style*="cursor: pointer"]');
-            if (display) display.textContent = formatARS(item.real);
-          }
+          await refrescarItemDesdeDB(item, categoryId, type);
         }
       }
     });

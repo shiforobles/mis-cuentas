@@ -141,3 +141,57 @@ export function deepClone(obj) {
   }
   return JSON.parse(JSON.stringify(obj));
 }
+
+/**
+ * Pregunta de sí/no dentro de la app (reemplaza a confirm(), que en algunos
+ * contextos, como la vista previa, está bloqueado y en el celular se ve
+ * como un cartel del sistema).
+ * @param {string} mensaje - texto (se escapa; los \n se respetan)
+ * @param {{ok?: string, cancelar?: string, peligro?: boolean}} [opts]
+ * @returns {Promise<boolean>}
+ */
+export function confirmar(mensaje, opts = {}) {
+  return dialogo(mensaje, { ...opts, conTexto: false }).then(r => r !== null);
+}
+
+/**
+ * Pide un texto dentro de la app (reemplaza a prompt()).
+ * @param {string} mensaje
+ * @param {{ok?: string, cancelar?: string, placeholder?: string, valor?: string}} [opts]
+ * @returns {Promise<string|null>} null si cancela
+ */
+export function pedirTexto(mensaje, opts = {}) {
+  return dialogo(mensaje, { ...opts, conTexto: true });
+}
+
+function dialogo(mensaje, { ok = 'Aceptar', cancelar = 'Cancelar', peligro = false, conTexto = false, placeholder = '', valor = '' }) {
+  return new Promise(resolve => {
+    const modal = document.createElement('div');
+    modal.className = 'modal fade-in';
+    modal.style.zIndex = '1100';
+    modal.innerHTML = `
+      <div class="modal__content" style="max-width:380px;width:92%" role="dialog" aria-modal="true">
+        <div class="modal__body">
+          <p style="white-space:pre-line;margin:0 0 var(--space-3)">${escapeHtml(mensaje)}</p>
+          ${conTexto ? `<input type="text" class="form-field__input" id="dlg-input" style="width:100%" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(valor)}">` : ''}
+        </div>
+        <div class="modal__footer" style="display:flex;gap:var(--space-2);justify-content:flex-end">
+          <button type="button" class="btn btn--ghost" data-r="no">${escapeHtml(cancelar)}</button>
+          <button type="button" class="btn ${peligro ? 'btn--danger' : 'btn--primary'}" data-r="si">${escapeHtml(ok)}</button>
+        </div>
+      </div>`;
+    const cerrar = (r) => { modal.remove(); resolve(r); };
+    const input = () => modal.querySelector('#dlg-input');
+    modal.querySelector('[data-r="no"]').addEventListener('click', () => cerrar(null));
+    modal.querySelector('[data-r="si"]').addEventListener('click', () => {
+      if (conTexto) { const v = input().value.trim(); cerrar(v || null); } else cerrar('');
+    });
+    modal.addEventListener('click', (e) => { if (e.target === modal) cerrar(null); });
+    modal.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') cerrar(null);
+      if (e.key === 'Enter') modal.querySelector('[data-r="si"]').click();
+    });
+    document.body.appendChild(modal);
+    (conTexto ? input() : modal.querySelector('[data-r="si"]'))?.focus();
+  });
+}

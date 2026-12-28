@@ -11,8 +11,11 @@ import {
   INGRESOS_PLANTILLA,
   CARTERA_DEFAULT,
   AÑO_DEFAULT,
-  mesKey
+  mesKey,
+  parseMesKey,
 } from '../utils/constants.js';
+import { shiftMesKey } from '../utils/dates.js';
+import { buildMonthItems } from './month-template.js';
 import { generateId, deepClone } from '../utils/helpers.js';
 
 /**
@@ -93,79 +96,52 @@ export async function seedYear(nuevoAño) {
 }
 
 /**
- * Crea los datos de un mes nuevo con ítems plantilla + recurrentes.
+ * Crea los datos de un mes nuevo. Arranca como el mes anterior (mismos ítems y
+ * proyectados, real en cero); si no hay mes anterior, usa la plantilla fija.
+ * Siempre suma los recurrentes activos que falten.
  * @param {string} mesId - ID del mes (ej: 'enero')
  * @param {number} año
  * @returns {Promise<Object>}
  */
 export async function createMonthData(mesId, año = AÑO_DEFAULT) {
-  // Cargar ítems recurrentes activos
   let recurringItems = [];
   try {
-    recurringItems = await dbGetAll('recurring');
-    recurringItems = recurringItems.filter(r => r.activo !== false);
+    recurringItems = (await dbGetAll('recurring')).filter(r => r.activo !== false);
   } catch { /* store might not exist yet */ }
 
-  // Ingresos: plantilla + recurrentes de tipo ingreso
-  const ingresos = INGRESOS_PLANTILLA.map(item => ({
-    id: generateId(),
-    descripcion: item.descripcion,
-    proyectado: item.proyectado,
-    real: 0,
-    horasSemanales: item.horasSemanales || '',
-    horasMensuales: item.horasMensuales || '',
-    horasTotal: item.horasTotal || '',
-  }));
+  const key = mesKey(mesId, año);
+  let prevMonth = null;
+  try {
+    prevMonth = await dbGet('months', shiftMesKey(key, -1));
+  } catch { /* sin mes anterior */ }
 
-  // Agregar ingresos recurrentes que no estén ya en la plantilla
-  const recIngreso = recurringItems.filter(r => r.tipo === 'ingreso');
-  for (const rec of recIngreso) {
-    const yaExiste = ingresos.some(i => i.descripcion.toLowerCase() === rec.descripcion.toLowerCase());
-    if (!yaExiste) {
-      ingresos.push({
-        id: generateId(),
-        descripcion: rec.descripcion,
-        proyectado: rec.proyectado || 0,
-        real: 0,
-        horasSemanales: rec.horasSemanales || '',
-        horasMensuales: rec.horasMensuales || '',
-        horasTotal: '',
-      });
-    }
-  }
-
-  // Egresos organizados por categoría
-  const egresos = {};
-  for (const cat of CATEGORIAS_EGRESO) {
-    const items = cat.items.map(item => ({
-      id: generateId(),
-      descripcion: item.descripcion,
-      proyectado: item.proyectado,
-      real: 0,
-    }));
-
-    // Agregar egresos recurrentes de esta categoría
-    const recEgreso = recurringItems.filter(r => r.tipo === 'egreso' && r.categoryId === cat.id);
-    for (const rec of recEgreso) {
-      const yaExiste = items.some(i => i.descripcion.toLowerCase() === rec.descripcion.toLowerCase());
-      if (!yaExiste) {
-        items.push({
-          id: generateId(),
-          descripcion: rec.descripcion,
-          proyectado: rec.proyectado || 0,
-          real: 0,
-        });
-      }
-    }
-
-    egresos[cat.id] = { items };
-  }
+  const { ingresos, egresos } = buildMonthItems(
+    prevMonth,
+    { ingresos: INGRESOS_PLANTILLA, categorias: CATEGORIAS_EGRESO },
+    recurringItems,
+    generateId,
+  );
 
   return {
-    id: mesKey(mesId, año),
+    id: key,
     año,
     dolarCCL: null,
     ingresos,
     egresos,
   };
+}
+
+/**
+ * Se asegura de que exista el mes de una clave (y, si es de un año nuevo, el
+ * año completo). Devuelve el registro del mes.
+ * @param {string} key - "enero-2027"
+ * @returns {Promise<Object>}
+ */
+export async function ensureMonth(key) {
+  let month = await dbGet('months', key);
+  if (month) return month;
+  const { año } = parseMesKey(key);
+  await seedYear(año);
+  month = await dbGet('months', key);
+  return month;
 }

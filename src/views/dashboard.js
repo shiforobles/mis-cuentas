@@ -46,6 +46,10 @@ export async function renderDashboard(tabParam) {
     <div class="dashboard-view fade-in">
       <div class="dashboard-header">
         <h1 class="dashboard-title">Dashboard ${año}</h1>
+        <div style="display:flex;gap:var(--space-2);flex-wrap:wrap">
+          <a class="btn btn--secondary btn--sm" href="#/anual">📅 Resumen del año</a>
+          <a class="btn btn--secondary btn--sm" href="#/proyectos">🧳 Proyectos</a>
+        </div>
       </div>
       <div class="dash-tabs" id="dash-tabs">
         ${DASHBOARD_TABS.map(t => `

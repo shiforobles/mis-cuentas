@@ -31,6 +31,13 @@ import { ROUTES, MESES } from './utils/constants.js';
  */
 async function init() {
   try {
+    // 0. Demo (build:demo): datos ficticios en su propia base.
+    if (import.meta.env.VITE_DEMO) {
+      const { seedDemoIfEmpty, mostrarBannerDemo } = await import('./db/demo-seed.js');
+      mostrarBannerDemo();
+      await seedDemoIfEmpty();
+    }
+
     // 1. Aplicar tema guardado
     await applyTheme();
     
@@ -39,6 +46,16 @@ async function init() {
     
     // 3. Inicializar base de datos con datos por defecto
     await seedDatabase();
+
+    // 3-bis. Año nuevo: la primera vez que se abre la app en un año nuevo,
+    //        pasa a mostrar ese año (una sola vez: si después volvés a mirar
+    //        el anterior, se respeta). Los meses nuevos arrancan como el
+    //        último mes cargado.
+    try {
+      await avanzarAñoSiCorresponde();
+    } catch (e) {
+      console.warn('Cambio de año no aplicado:', e.message);
+    }
 
     // 3a. Cargar los medios de pago del usuario (si los personalizó) antes de
     //     renderizar cualquier vista que los use.
@@ -136,8 +153,20 @@ async function handleRoute(route) {
   
   switch (route.view) {
     case ROUTES.QUICK_ADD:
-      await renderQuickAdd();
+      await renderQuickAdd(route.query);
       break;
+
+    case ROUTES.ANUAL: {
+      const { renderAnual } = await import('./views/anual.js');
+      await renderAnual();
+      break;
+    }
+
+    case ROUTES.PROYECTOS: {
+      const { renderProyectos } = await import('./views/proyectos.js');
+      await renderProyectos(route.param);
+      break;
+    }
 
     case ROUTES.DASHBOARD:
       await renderDashboard(route.param);
@@ -173,6 +202,30 @@ async function handleRoute(route) {
       await renderQuickAdd();
       break;
   }
+}
+
+/**
+ * Si la app se abre por primera vez en un año nuevo, cambia el año que se
+ * muestra (header, Mes, Dashboard) al año calendario actual y crea sus meses.
+ */
+async function avanzarAñoSiCorresponde() {
+  const { dbGet, dbPut } = await import('./db/database.js');
+  const { seedYear } = await import('./db/seed.js');
+  const config = await dbGet('config', 'global');
+  if (!config) return;
+  const añoHoy = new Date().getFullYear();
+  if ((config.año || 0) >= añoHoy) return;
+  if ((config.ultimoAñoAutoAvance || 0) >= añoHoy) return; // ya se hizo este año
+  await seedYear(añoHoy);
+  config.año = añoHoy;
+  config.ultimoAñoAutoAvance = añoHoy;
+  await dbPut('config', config);
+  console.log(`📅 Año nuevo: la app pasa a mostrar ${añoHoy}`);
+}
+
+// Aviso de versión nueva (PWA). Solo en la app publicada, no en la demo.
+if (!import.meta.env.VITE_DEMO) {
+  import('./pwa-update.js').then(m => m.initPwaUpdate()).catch(() => { /* sin SW */ });
 }
 
 // Arrancar la app
