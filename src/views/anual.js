@@ -23,6 +23,7 @@ import { formatARS, formatUSD, formatPercent } from '../utils/format.js';
 import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, mesKey } from '../utils/constants.js';
 import { $, showToast, escapeHtml, generateId, confirmar } from '../utils/helpers.js';
 import { navigate } from '../router.js';
+import { percepcionesDelAño } from '../services/tarjeta.js';
 
 let chart = null;
 
@@ -58,6 +59,7 @@ export async function renderAnual() {
   const idxConDatos = r.filas.filter(f => f.conDatos).map(f => f.idx);
   const rango = `${MESES_SHORT[idxConDatos[0]]}–${MESES_SHORT[idxConDatos[idxConDatos.length - 1]]}`;
   const catNombre = (id) => categorias.find(c => c.id === id);
+  const percepciones = percepcionesDelAño(config?.resumenesTarjeta, año);
 
   main.innerHTML = `
     <div class="dashboard-view fade-in">
@@ -73,6 +75,10 @@ export async function renderAnual() {
         ${kpi('AHORRASTE', formatARS(t.ahorro), `${formatUSD(t.ahorroUSD, false)} · ${formatPercent(t.tasa, 0)} de lo que entró`, t.ahorro >= 0 ? 'var(--color-success-text)' : 'var(--color-danger-text)')}
         ${kpi('INVERTISTE', formatARS(t.capital), `${formatUSD(t.capitalUSD, false)} · ${formatPercent(t.ingresos > 0 ? (t.capital / t.ingresos) * 100 : 0, 0)} de lo que entró`, 'var(--color-info-text)')}
       </div>
+
+      ${percepciones > 0 ? `<div class="card section" style="font-size:var(--font-size-sm)">
+        💳 Percepciones del 30% por consumos en dólares pagados en pesos en ${año}: <b>${formatARS(percepciones)}</b>. No están contadas como gasto: se recuperan en ARCA o en Ganancias.
+      </div>` : ''}
 
       <div class="card section">
         <h3 class="card__title"><span class="card__title-icon">📆</span> Mes por mes (USD)</h3>

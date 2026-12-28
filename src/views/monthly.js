@@ -9,11 +9,13 @@ import { getDolarCCL, setDolarManualForMonth, getMonthDolarInfo } from '../servi
 import {
   calcTotalIngresos, calcTotalEgresos, calcSubtotalCategoria,
   calcRestante, calcIngresosUSD, calcDistribucionIdeal, calcTotalHoras,
-  calcTotalMovimientosCapital, calcTotalPagosTarjeta, calcConsumosTarjeta
+  calcTotalMovimientosCapital, calcTotalPagosTarjeta
 } from '../services/calculations.js';
 import { getTransactionsForItem, deleteTransaction, saveTransaction, findDuplicatesFor } from '../services/transactions.js';
 import { pendienteDeItem, defaultPeriodo, buildItemInfo } from '../services/tx-helpers.js';
 import { getProyectos } from '../services/projects.js';
+import { calcResumenesDelMes, calcComprometido, diferenciaConBanco, suscripcionesPendientes, diaCierreDe, fechaCierreDeResumen, textoCuota, pagoUSDenPesos } from '../services/tarjeta.js';
+import { getRegistrosResumenes, guardarTotalesBanco, pagarResumen, deshacerPagoResumen, getSuscripciones, cargarSuscripcionesEnResumen, cuotasDelGrupo, borrarCompraCompleta } from '../services/tarjeta-store.js';
 import { monthRange, defaultDateForMonth, toDateInputValue, dateInputToISO, shiftMesKey, labelMesKey } from '../utils/dates.js';
 import { formatARS, formatUSD, formatPercent, formatHours, parseNumber, parseHours } from '../utils/format.js';
 import { MESES, MESES_LABEL, MESES_SHORT, CATEGORIAS_EGRESO, MEDIOS_PAGO, mesKey, parseMesKey } from '../utils/constants.js';
@@ -535,6 +537,7 @@ function renderEgresos() {
       <span class="badge badge--danger">${formatARS(totalEgresos)}</span>
     </div>
     <div class="expenses-section" id="expenses-container"></div>
+    <div id="tarjeta-resumenes"></div>
     ${categoriasCapital.length ? `
       <div class="section__header" style="margin-top:var(--space-5)">
         <h2 class="section__title">
@@ -552,10 +555,9 @@ function renderEgresos() {
         <span class="badge" id="badge-tarjeta" style="background:var(--color-capital-subtle);color:var(--color-capital-text)">${formatARS(totalPagoTarjeta)}</span>
       </div>
       <div class="form-field__hint" style="margin-bottom:var(--space-2)">
-        No suma a los egresos: los consumos ya se contaron en su rubro cuando compraste. Pagar el resumen solo cancela esa deuda.
+        No suma a los egresos: lo que pagás con tarjeta ya cuenta en su rubro, en el mes en que pagás el resumen. No hace falta cargarlo acá: el resumen de arriba lo arma la app.
       </div>
       <div class="expenses-section expenses-section--capital" id="expenses-tarjeta-container"></div>
-      <div id="tarjeta-control"></div>
     ` : ''}
   `;
 
@@ -583,45 +585,163 @@ function renderEgresos() {
       const catData = monthData.egresos[cat.id] || { items: [] };
       tarjetaContainer.appendChild(buildCategorySection(cat, catData));
     }
-    renderControlTarjeta();
   }
+  renderResumenesTarjeta();
 }
 
 /**
- * Panel de control de tarjeta: concilia lo que consumiste con tarjeta ESTE mes
- * contra lo que pagaste de resumen. Sirve para detectar consumos sin registrar
- * o pagos cargados de más (el clásico doble conteo).
+ * Resúmenes de tarjeta del mes. Con tarjeta, cada gasto cuenta en el mes en
+ * que pagás su resumen (ver services/tarjeta.js), así que acá se ve lo que
+ * vas a pagar de cada tarjeta este mes, para cotejarlo con el resumen del
+ * banco y marcarlo pagado (en pesos o con dólares propios).
  */
-async function renderControlTarjeta() {
-  const box = $('#tarjeta-control');
+async function renderResumenesTarjeta() {
+  const box = $('#tarjeta-resumenes');
   if (!box) return;
 
-  const txs = await dbGetTransactionsByMonth(currentMonthKey);
-  const { total: consumos, porTarjeta } = calcConsumosTarjeta(txs);
-  const pagos = calcTotalPagosTarjeta(monthData.egresos, 'real');
-  const sinMedio = (txs || []).filter(t => t.type === 'egreso' && !t.medioPago).length;
+  const [txs, registros, subs] = await Promise.all([dbGetAll('transactions'), getRegistrosResumenes(), getSuscripciones()]);
+  const resumenes = calcResumenesDelMes(txs, currentMonthKey);
+  const tarjetas = MEDIOS_PAGO.filter(m => m.esTarjeta);
+  const viejos = txs.filter(t => t.mesId === currentMonthKey && t.type === 'egreso' && !t.tarjeta && tarjetas.some(m => m.id === t.medioPago)).length;
+  const comprometido = calcComprometido(txs, currentMonthKey, 6).filter(f => f.pesos || f.usd);
+  const oficialHoy = Number(configData?.dolarTodas?.oficial?.venta) || '';
 
-  if (!consumos && !pagos) { box.innerHTML = ''; return; }
+  const tarjetasConAlgo = tarjetas.filter(m =>
+    resumenes[m.id] || registros[`${m.id}|${currentMonthKey}`] || suscripcionesPendientes(subs, txs, m.id, currentMonthKey).length);
 
-  const label = (id) => MEDIOS_PAGO.find(m => m.id === id)?.label || id;
-  const detalle = Object.entries(porTarjeta)
-    .map(([m, v]) => `${label(m)}: ${formatARS(v)}`).join(' · ');
+  if (!tarjetasConAlgo.length && !viejos && !comprometido.length) { box.innerHTML = ''; return; }
+
+  const filaTx = (t) => {
+    const usd = t.tarjeta.moneda === 'USD';
+    const cat = CATEGORIAS_EGRESO.find(c => c.id === Number(t.categoryId));
+    const item = (monthData.egresos[t.categoryId]?.items || []).find(i => i.id === t.itemId);
+    const extra = [textoCuota(t), `compra ${new Date(t.tarjeta.compra || t.date).toLocaleDateString('es-AR')}`].filter(Boolean).join(' · ');
+    return `<div style="display:flex;justify-content:space-between;gap:var(--space-2);padding:4px 0;border-bottom:1px solid var(--color-border);font-size:var(--font-size-xs)">
+      <span>${cat?.icon || ''} ${escapeHtml(item?.descripcion || '')}${t.note ? ` · ${escapeHtml(t.note)}` : ''}<br><span class="text-muted">${extra}</span></span>
+      <span style="white-space:nowrap;text-align:right"><strong>${usd ? formatUSD(t.tarjeta.montoUSD) : formatARS(t.amount)}</strong>${usd ? `<br><span class="text-muted">≈ ${formatARS(t.amount)}</span>` : ''}</span>
+    </div>`;
+  };
+
+  const bloque = (m) => {
+    const r = resumenes[m.id] || { pesos: 0, usd: 0, pesosDeUSD: 0, total: 0, cantidad: 0, cuotas: 0, items: [] };
+    const reg = registros[`${m.id}|${currentMonthKey}`] || {};
+    const pend = suscripcionesPendientes(subs, txs, m.id, currentMonthKey);
+    const dif = diferenciaConBanco(r, reg);
+    const cierre = fechaCierreDeResumen(currentMonthKey, diaCierreDe(m.id));
+    const [cy, cm, cd] = cierre.split('-');
+    const textoDif = (v, fmt) => v == null ? '' : (Math.abs(v) < 1
+      ? `<span class="text-success">✓ coincide</span>`
+      : v > 0 ? `<span class="text-warning">el banco cobra ${fmt(v)} más: puede faltar cargar algo, comisiones o impuestos</span>`
+              : `<span class="text-warning">cargaste ${fmt(-v)} más que el banco</span>`);
+    const venc = m.diaVencimiento ? ` · vence el ${m.diaVencimiento}` : '';
+
+    let pago;
+    if (reg.pagado) {
+      const detalle = reg.forma === 'pesos'
+        ? `en pesos${r.usd ? ` (dólar oficial ${formatARS(reg.dolarOficial)}; percepción ${formatARS(reg.percepcion)} a recuperar)` : ''}`
+        : (r.usd ? 'los dólares con dólares propios' : '');
+      pago = `<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-top:var(--space-2);font-size:var(--font-size-sm)">
+        <span class="text-success">✓ Pagado ${detalle}</span>
+        <button class="btn btn--ghost btn--sm res-deshacer" data-medio="${m.id}">Deshacer</button></div>`;
+    } else if (r.usd) {
+      pago = `<div style="margin-top:var(--space-2);font-size:var(--font-size-sm)">
+        <div style="font-weight:600;margin-bottom:4px">¿Cómo pagaste los ${formatUSD(r.usd)}?</div>
+        <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center">
+          <button class="btn btn--secondary btn--sm res-pagar" data-medio="${m.id}" data-forma="usd">Con mis dólares</button>
+          <span>o en pesos, dólar oficial $</span>
+          <input type="text" inputmode="decimal" class="form-field__input res-oficial" data-medio="${m.id}" value="${oficialHoy}" placeholder="1645" style="width:80px;padding:4px">
+          <button class="btn btn--secondary btn--sm res-pagar" data-medio="${m.id}" data-forma="pesos">En pesos</button>
+        </div>
+        <div class="text-muted" style="font-size:var(--font-size-xs);margin-top:4px">En pesos se suma la percepción del 30%: queda aparte como "a recuperar", no como gasto.</div>
+      </div>`;
+    } else if (r.cantidad) {
+      pago = `<div style="text-align:right;margin-top:var(--space-2)"><button class="btn btn--secondary btn--sm res-pagar" data-medio="${m.id}" data-forma="pesos">Marcar pagado</button></div>`;
+    } else pago = '';
+
+    return `<div class="card" style="margin-top:var(--space-3)">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:var(--space-2)">
+        <div style="font-weight:600">${m.icon || '💳'} ${escapeHtml(m.label)}</div>
+        <div class="text-muted" style="font-size:var(--font-size-xs)">cerró el ${cd}/${cm}${venc}</div>
+      </div>
+      <div style="display:flex;gap:var(--space-4);margin:var(--space-2) 0;flex-wrap:wrap">
+        <div><div class="text-muted" style="font-size:var(--font-size-xs)">En pesos</div><div style="font-size:var(--font-size-lg);font-weight:700">${formatARS(r.pesos)}</div></div>
+        <div><div class="text-muted" style="font-size:var(--font-size-xs)">En dólares</div><div style="font-size:var(--font-size-lg);font-weight:700">${formatUSD(r.usd)}</div>${r.usd ? `<div class="text-muted" style="font-size:var(--font-size-xs)">≈ ${formatARS(r.pesosDeUSD)}</div>` : ''}</div>
+      </div>
+      ${r.cantidad ? `<details><summary style="cursor:pointer;font-size:var(--font-size-xs);color:var(--color-text-secondary)">${r.cantidad} consumo${r.cantidad === 1 ? '' : 's'}${r.cuotas ? `, ${r.cuotas} en cuotas` : ''}</summary>${r.items.map(filaTx).join('')}</details>` : ''}
+      ${pend.length ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-top:var(--space-2);font-size:var(--font-size-xs)">
+        <span>Débitos automáticos sin cargar: ${pend.map(p => `${escapeHtml(p.descripcion)} ${p.moneda === 'USD' ? formatUSD(p.monto) : formatARS(p.monto)}`).join(', ')}</span>
+        <button class="btn btn--primary btn--sm res-subs" data-medio="${m.id}">Cargar</button></div>` : ''}
+      <div style="margin-top:var(--space-3);font-size:var(--font-size-xs)">
+        <div style="font-weight:600;margin-bottom:4px">Total del resumen del banco</div>
+        <div style="display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center">
+          <span>$</span><input type="text" inputmode="decimal" class="form-field__input res-banco" data-medio="${m.id}" data-campo="bancoPesos" value="${reg.bancoPesos ?? ''}" placeholder="pesos" style="width:110px;padding:4px">
+          <span>US$</span><input type="text" inputmode="decimal" class="form-field__input res-banco" data-medio="${m.id}" data-campo="bancoUSD" value="${reg.bancoUSD ?? ''}" placeholder="dólares" style="width:80px;padding:4px">
+        </div>
+        ${dif.pesos != null ? `<div style="margin-top:4px">Pesos: ${textoDif(dif.pesos, formatARS)}</div>` : ''}
+        ${dif.usd != null ? `<div>Dólares: ${textoDif(dif.usd, formatUSD)}</div>` : ''}
+      </div>
+      ${pago}
+    </div>`;
+  };
 
   box.innerHTML = `
-    <div class="card" style="margin-top:var(--space-3)">
-      <div style="font-weight:600;font-size:var(--font-size-sm);margin-bottom:var(--space-2)">🔍 Control de tarjeta</div>
-      <div style="display:flex;justify-content:space-between;font-size:var(--font-size-sm);margin-bottom:4px">
-        <span>Consumos con tarjeta este mes</span><strong>${formatARS(consumos)}</strong>
-      </div>
-      ${detalle ? `<div style="font-size:var(--font-size-xs);color:var(--color-text-muted);margin-bottom:var(--space-2)">${detalle}</div>` : ''}
-      <div style="display:flex;justify-content:space-between;font-size:var(--font-size-sm)">
-        <span>Resúmenes pagados este mes</span><strong>${formatARS(pagos)}</strong>
-      </div>
-      <div style="font-size:var(--font-size-xs);color:var(--color-text-muted);margin-top:var(--space-2)">
-        Lo que consumís este mes se paga en el resumen del mes que viene, así que no tienen por qué coincidir.
-        ${sinMedio > 0 ? `<br><strong>${sinMedio} gasto(s) de este mes no tienen medio de pago cargado</strong> — los gastos viejos se cuentan como efectivo hasta que los edites.` : ''}
-      </div>
-    </div>`;
+    <div class="section__header" style="margin-top:var(--space-5)">
+      <h2 class="section__title"><span>💳</span> Resúmenes de tarjeta que pagás este mes</h2>
+    </div>
+    <div class="form-field__hint">Lo que compraste con tarjeta cuenta acá, en el mes en que pagás el resumen; cada cuota, en su mes.</div>
+    ${tarjetasConAlgo.map(bloque).join('')}
+    ${viejos ? `<div class="form-field__hint" style="margin-top:var(--space-2)">${viejos} gasto${viejos === 1 ? '' : 's'} con tarjeta de este mes ${viejos === 1 ? 'se cargó' : 'se cargaron'} antes del cambio y ${viejos === 1 ? 'sigue' : 'siguen'} contando en el mes de compra.</div>` : ''}
+    ${comprometido.length ? `<div class="card" style="margin-top:var(--space-3);font-size:var(--font-size-sm)">
+      <div style="font-weight:600;margin-bottom:var(--space-2)">Ya comprometido en los próximos resúmenes</div>
+      ${comprometido.map(f => `<div style="display:flex;justify-content:space-between"><span>${labelMesKey(f.mesId)}</span><span>${formatARS(f.pesos)}${f.usd ? ` + ${formatUSD(f.usd)}` : ''}</span></div>`).join('')}
+    </div>` : ''}`;
+
+  const refrescarTodo = () => renderMonthlyView(currentMonth);
+
+  box.querySelectorAll('.res-banco').forEach(inp => {
+    inp.addEventListener('change', async () => {
+      const medio = inp.dataset.medio;
+      const campos = {};
+      box.querySelectorAll(`.res-banco[data-medio="${medio}"]`).forEach(i => {
+        campos[i.dataset.campo] = i.value.trim() === '' ? null : parseNumber(i.value);
+      });
+      await guardarTotalesBanco(medio, currentMonthKey, campos);
+      renderResumenesTarjeta();
+    });
+  });
+  box.querySelectorAll('.res-pagar').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const medio = btn.dataset.medio;
+      const forma = btn.dataset.forma;
+      let dolarOficial = null;
+      const r = resumenes[medio];
+      if (forma === 'pesos' && r?.usd) {
+        dolarOficial = parseNumber(box.querySelector(`.res-oficial[data-medio="${medio}"]`)?.value || '');
+        if (!(dolarOficial > 0)) { showToast('Cargá el dólar oficial con el que te cobraron', 'warning'); return; }
+        const v = pagoUSDenPesos(r.usd, dolarOficial);
+        if (!(await confirmar(`Los ${formatUSD(r.usd)} quedan en ${formatARS(v.gasto)} de gasto y ${formatARS(v.percepcion)} de percepción a recuperar.`, { ok: 'Confirmar' }))) return;
+      }
+      btn.disabled = true;
+      await pagarResumen(medio, currentMonthKey, { forma, dolarOficial });
+      showToast('Resumen marcado como pagado', 'success');
+      refrescarTodo();
+    });
+  });
+  box.querySelectorAll('.res-deshacer').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await deshacerPagoResumen(btn.dataset.medio, currentMonthKey);
+      renderResumenesTarjeta();
+    });
+  });
+  box.querySelectorAll('.res-subs').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const pend = suscripcionesPendientes(subs, txs, btn.dataset.medio, currentMonthKey);
+      await cargarSuscripcionesEnResumen(pend, currentMonthKey);
+      showToast(`✓ ${pend.length} débito${pend.length === 1 ? '' : 's'} cargado${pend.length === 1 ? '' : 's'}`, 'success');
+      refrescarTodo();
+    });
+  });
 }
 
 function buildCategorySection(category, catData) {
@@ -1316,6 +1436,8 @@ async function loadTransactionsInModal(item, categoryId, type) {
           const extra = [
             t.periodo && t.periodo !== t.mesId ? `<span class="badge" style="font-size:10px">trabajo de ${labelMesKey(t.periodo)}</span>` : '',
             proy ? `<span class="badge" style="font-size:10px">${proy.icon || '🧳'} ${escapeHtml(proy.nombre)}</span>` : '',
+            textoCuota(t) ? `<span class="badge" style="font-size:10px">${textoCuota(t)}</span>` : '',
+            t.tarjeta?.moneda === 'USD' ? `<span class="badge" style="font-size:10px">${formatUSD(t.tarjeta.montoUSD)}</span>` : '',
           ].filter(Boolean).join(' ');
           return `
           <tr>
@@ -1360,13 +1482,28 @@ async function loadTransactionsInModal(item, categoryId, type) {
   
   body.querySelectorAll('.btn-delete-tx').forEach(btn => {
     btn.addEventListener('click', async () => {
-      if (await confirmar('¿Eliminar esta transacción?', { ok: 'Eliminar', peligro: true })) {
-        const tx = txs.find(t => t.id === btn.dataset.id);
-        if (tx) {
+      const tx = txs.find(t => t.id === btn.dataset.id);
+      if (!tx) return;
+      // Una compra en cuotas: se puede borrar esta cuota o la compra entera.
+      if (tx.tarjeta?.grupo && (tx.tarjeta.de || 1) > 1) {
+        const cuotas = await cuotasDelGrupo(tx.tarjeta.grupo);
+        if (await confirmar(`Es la ${textoCuota(tx)} de una compra. ¿Borrar las ${cuotas.length} cuotas de todos los meses?`, { ok: 'Borrar la compra entera', peligro: true })) {
           btn.textContent = '...';
-          await deleteTransaction(tx);
+          await borrarCompraCompleta(tx.tarjeta.grupo);
           await refrescarItemDesdeDB(item, categoryId, type);
+          renderEgresos();
+          return;
         }
+        if (!(await confirmar(`¿Borrar solo la ${textoCuota(tx)}?`, { ok: 'Borrar esta cuota', peligro: true }))) return;
+        btn.textContent = '...';
+        await deleteTransaction(tx);
+        await refrescarItemDesdeDB(item, categoryId, type);
+        return;
+      }
+      if (await confirmar('¿Eliminar esta transacción?', { ok: 'Eliminar', peligro: true })) {
+        btn.textContent = '...';
+        await deleteTransaction(tx);
+        await refrescarItemDesdeDB(item, categoryId, type);
       }
     });
   });

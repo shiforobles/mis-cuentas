@@ -9,6 +9,8 @@ import { formatARS, formatUSD, formatDolar, formatPercent, parseNumber } from '.
 import { CATEGORIAS_EGRESO, MESES, mesKey, MEDIOS_PAGO, aplicarMediosPago } from '../utils/constants.js';
 import { parseHoldings, holdingsATexto, actualizarValuacionCartera } from '../services/quotes.js';
 import { $, showToast, debounce, generateId, escapeHtml } from '../utils/helpers.js';
+import { DIA_CIERRE_DEFAULT } from '../services/tarjeta.js';
+import { getSuscripciones, guardarSuscripciones } from '../services/tarjeta-store.js';
 import { isSupabaseConfigured, signIn, signUp, signOut, getCurrentUser, onAuthChange } from '../services/supabase.js';
 
 let configData = null;
@@ -68,10 +70,20 @@ export async function renderSettings() {
       <div class="settings-group">
         <h2 class="settings-group__title">💳 Medios de pago</h2>
         <div class="form-field__hint" style="margin-bottom:var(--space-3)">
-          Con qué pagás tus gastos. Marcá <strong>Tarjeta</strong> en las de crédito: sus consumos se concilian contra el pago del resumen. Los gastos ya cargados que usen un medio eliminado lo conservan igual.
+          Con qué pagás tus gastos. Marcá <strong>Tarjeta</strong> en las de crédito y cargá su día de cierre: cada gasto con tarjeta cuenta en el mes en que pagás su resumen, y las cuotas, una por mes. Los gastos ya cargados que usen un medio eliminado lo conservan igual.
         </div>
         <div id="medios-pago-list"></div>
         <button class="btn btn--ghost" id="btn-add-medio" style="width:100%;margin-top:var(--space-2);border:1px dashed var(--color-border)">➕ Agregar medio de pago</button>
+      </div>
+
+      <!-- Débitos automáticos en tarjeta -->
+      <div class="settings-group">
+        <h2 class="settings-group__title">🔁 Débitos automáticos en tarjeta</h2>
+        <div class="form-field__hint" style="margin-bottom:var(--space-3)">
+          Lo que la tarjeta te cobra sola todos los meses (Claude, ChatGPT, el gimnasio…). Cada mes, en el resumen de la tarjeta, un toque los carga. Si el monto cambia, lo corregís en ese mes.
+        </div>
+        <div id="suscripciones-list"></div>
+        <button class="btn btn--ghost" id="btn-add-suscripcion" style="width:100%;margin-top:var(--space-2);border:1px dashed var(--color-border)">➕ Agregar débito automático</button>
       </div>
 
       <!-- Rendimiento de los pesos -->
@@ -259,6 +271,7 @@ export async function renderSettings() {
   renderEmergenciaSelector();
   renderRecurringList();
   renderMediosPago();
+  renderSuscripciones();
   setupEventListeners();
   renderAccountSection();
 }
@@ -283,6 +296,12 @@ function renderMediosPago() {
       <button class="btn btn--ghost btn--icon" data-medio-action="delete" title="Eliminar"
               style="color:var(--color-danger-text);flex:0 0 auto">✕</button>
     </div>
+    ${m.esTarjeta ? `
+    <div class="medio-item" data-medio-idx="${i}" style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin:-4px 0 var(--space-3) var(--space-4);font-size:var(--font-size-xs);color:var(--color-text-secondary)">
+      <label>Cierra el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaCierre" value="${m.diaCierre ?? DIA_CIERRE_DEFAULT}" style="width:64px;padding:4px" /></label>
+      <label>Vence el día <input class="form-field__input" type="number" min="1" max="31" data-medio-field="diaVencimiento" value="${m.diaVencimiento ?? ''}" placeholder="—" style="width:64px;padding:4px" /></label>
+      <span class="text-muted">Lo que compres hasta el cierre se paga el mes siguiente.</span>
+    </div>` : ''}
   `).join('');
 }
 
@@ -290,8 +309,89 @@ function renderMediosPago() {
 async function saveMediosPago() {
   configData.mediosPago = MEDIOS_PAGO.map(m => ({
     id: m.id, label: m.label, icon: m.icon || '', esTarjeta: !!m.esTarjeta, esCuenta: !!m.esCuenta,
+    ...(m.diaCierre != null ? { diaCierre: m.diaCierre } : {}),
+    ...(m.diaVencimiento != null ? { diaVencimiento: m.diaVencimiento } : {}),
   }));
   await dbPut('config', configData);
+}
+
+// ─── DÉBITOS AUTOMÁTICOS EN TARJETA ─────────────────────────
+
+let suscripciones = [];
+
+/** Lista editable de débitos automáticos (config.suscripcionesTarjeta). */
+async function renderSuscripciones() {
+  const cont = $('#suscripciones-list');
+  if (!cont) return;
+  suscripciones = await getSuscripciones();
+  const tarjetas = MEDIOS_PAGO.filter(m => m.esTarjeta);
+  const categorias = CATEGORIAS_EGRESO.filter(c => !c.esTransferencia);
+  if (!tarjetas.length) {
+    cont.innerHTML = `<div class="form-field__hint">Primero marcá alguna tarjeta en Medios de pago.</div>`;
+    return;
+  }
+  if (!suscripciones.length) {
+    cont.innerHTML = `<div class="form-field__hint">Todavía no cargaste ninguno.</div>`;
+    return;
+  }
+  cont.innerHTML = suscripciones.map((s, i) => `
+    <div class="sus-item" data-sus-idx="${i}" style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:var(--space-2);margin-bottom:var(--space-2);border:1px solid var(--color-border);border-radius:var(--radius-md);${s.activo === false ? 'opacity:.55' : ''}">
+      <input class="form-field__input" type="text" data-sus-field="descripcion" value="${escapeHtml(s.descripcion || '')}" placeholder="Ej: Claude" style="flex:1 1 120px;padding:var(--space-2)" />
+      <select class="form-field__input" data-sus-field="moneda" style="width:auto;padding:var(--space-2)">
+        <option value="USD" ${s.moneda === 'USD' ? 'selected' : ''}>US$</option>
+        <option value="ARS" ${s.moneda !== 'USD' ? 'selected' : ''}>$</option>
+      </select>
+      <input class="form-field__input" type="text" inputmode="decimal" data-sus-field="monto" value="${s.monto ?? ''}" placeholder="Monto" style="width:90px;padding:var(--space-2)" />
+      <select class="form-field__input" data-sus-field="medio" style="width:auto;padding:var(--space-2)">
+        ${tarjetas.map(t => `<option value="${t.id}" ${t.id === s.medio ? 'selected' : ''}>${escapeHtml(t.label)}</option>`).join('')}
+      </select>
+      <select class="form-field__input" data-sus-field="categoryId" style="width:auto;padding:var(--space-2)">
+        ${categorias.map(c => `<option value="${c.id}" ${Number(s.categoryId) === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.nombre)}</option>`).join('')}
+      </select>
+      <label style="display:flex;align-items:center;gap:4px;font-size:var(--font-size-xs);cursor:pointer">
+        <input type="checkbox" data-sus-field="activo" ${s.activo !== false ? 'checked' : ''} /> Activo
+      </label>
+      <button class="btn btn--ghost btn--icon" data-sus-action="delete" title="Eliminar" style="color:var(--color-danger-text)">✕</button>
+    </div>`).join('');
+}
+
+function bindSuscripciones() {
+  const cont = $('#suscripciones-list');
+  if (cont) {
+    cont.addEventListener('change', async (e) => {
+      const input = e.target.closest('[data-sus-field]');
+      if (!input) return;
+      const s = suscripciones[Number(input.closest('.sus-item')?.dataset.susIdx)];
+      if (!s) return;
+      const f = input.dataset.susField;
+      if (f === 'activo') s.activo = input.checked;
+      else if (f === 'monto') s.monto = parseNumber(input.value) || 0;
+      else if (f === 'categoryId') s.categoryId = Number(input.value);
+      else s[f] = f === 'descripcion' ? (input.value.trim() || s.descripcion) : input.value;
+      await guardarSuscripciones(suscripciones);
+      await renderSuscripciones();
+      showToast('Débito automático actualizado', 'success');
+    });
+    cont.addEventListener('click', async (e) => {
+      const del = e.target.closest('[data-sus-action="delete"]');
+      if (!del) return;
+      const idx = Number(del.closest('.sus-item')?.dataset.susIdx);
+      const s = suscripciones[idx];
+      if (!s || !confirm(`¿Eliminar el débito "${s.descripcion}"? Lo ya cargado en los resúmenes queda.`)) return;
+      suscripciones.splice(idx, 1);
+      await guardarSuscripciones(suscripciones);
+      await renderSuscripciones();
+    });
+  }
+  $('#btn-add-suscripcion')?.addEventListener('click', async () => {
+    const tarjeta = MEDIOS_PAGO.find(m => m.esTarjeta);
+    if (!tarjeta) { showToast('Primero marcá una tarjeta en Medios de pago', 'warning'); return; }
+    suscripciones.push({ id: generateId(), descripcion: 'Nuevo débito', categoryId: 3, medio: tarjeta.id, moneda: 'USD', monto: 0, activo: true });
+    await guardarSuscripciones(suscripciones);
+    await renderSuscripciones();
+    const ultimo = $('#suscripciones-list').lastElementChild?.querySelector('[data-sus-field="descripcion"]');
+    if (ultimo) { ultimo.focus(); ultimo.select(); }
+  });
 }
 
 // ─── CUENTA / SINCRONIZACIÓN (Fase 1: auth + conexión) ──────
@@ -979,7 +1079,11 @@ function setupEventListeners() {
       const medio = MEDIOS_PAGO[idx];
       if (!medio) return;
       const field = input.dataset.medioField;
-      if (field === 'esTarjeta') medio.esTarjeta = input.checked;
+      if (field === 'esTarjeta') { medio.esTarjeta = input.checked; await saveMediosPago(); renderMediosPago(); renderSuscripciones(); return; }
+      else if (field === 'diaCierre' || field === 'diaVencimiento') {
+        const n = Math.round(Number(input.value));
+        medio[field] = n >= 1 && n <= 31 ? n : (field === 'diaCierre' ? DIA_CIERRE_DEFAULT : null);
+      }
       else if (field === 'label') medio.label = input.value.trim() || medio.label;
       else if (field === 'icon') medio.icon = input.value.trim();
       await saveMediosPago();
@@ -999,6 +1103,8 @@ function setupEventListeners() {
       showToast('Medio de pago eliminado', 'info');
     });
   }
+
+  bindSuscripciones();
 
   $('#btn-add-medio')?.addEventListener('click', async () => {
     MEDIOS_PAGO.push({ id: generateId(), label: 'Nuevo medio', icon: '💳', esTarjeta: false, esCuenta: true });
