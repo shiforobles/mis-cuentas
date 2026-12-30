@@ -53,6 +53,7 @@ export async function seedDemoIfEmpty() {
     // Demo ya abierta antes en este navegador: suma solo las compras con
     // tarjeta si todavía no estaban (una vez).
     if (!existente.demoTarjetas) await seedDemoTarjetas();
+    if (!existente.demoPasarReal) await seedDemoPasarReal();
     return false;
   }
   const rand = rng(20261228);
@@ -147,7 +148,30 @@ export async function seedDemoIfEmpty() {
   await dbPut('portfolio', cartera);
 
   await seedDemoTarjetas();
+  await seedDemoPasarReal();
   return true;
+}
+
+/**
+ * Suscripciones del mes con lo proyectado y todavía nada real, para probar la
+ * flecha → que pasa lo proyectado a real (y el "→ todo" de la categoría).
+ */
+async function seedDemoPasarReal() {
+  const hoy = new Date();
+  const key = hoy.getFullYear() === AÑO ? mesKey(MESES[hoy.getMonth()], AÑO) : mesKey('diciembre', AÑO);
+  const mes = await dbGet('months', key);
+  if (mes) {
+    if (!mes.egresos[3]) mes.egresos[3] = { items: [] };
+    let n = 0;
+    for (const [descripcion, proyectado] of [['Streaming (ficticio)', 12000], ['Música (ficticio)', 6000], ['Nube para fotos (ficticio)', 4000]]) {
+      if (mes.egresos[3].items.some(i => i.descripcion === descripcion)) continue;
+      mes.egresos[3].items.push({ id: `demo-pr-${++n}-${key}`, descripcion, proyectado, real: 0 });
+    }
+    await dbPut('months', mes);
+  }
+  const config = await dbGet('config', 'global');
+  config.demoPasarReal = true;
+  await dbPut('config', config);
 }
 
 /**
