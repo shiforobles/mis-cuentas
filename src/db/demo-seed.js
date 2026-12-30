@@ -7,7 +7,12 @@
  */
 
 import { dbGet, dbPut } from './database.js';
-import { MESES, CATEGORIAS_EGRESO, DISTRIBUCION_IDEAL, CARTERA_DEFAULT, mesKey } from '../utils/constants.js';
+import { MESES, CATEGORIAS_EGRESO, DISTRIBUCION_IDEAL, CARTERA_DEFAULT, mesKey, aplicarMediosPago } from '../utils/constants.js';
+// Importados de forma estática a propósito: con un import() dinámico de un
+// módulo que ya está en el paquete principal, el build (Vite 8) pedía los
+// nombres originales en vez de los abreviados y llegaban como undefined
+// ("c is not a function" al abrir la demo por primera vez).
+import { guardarCompraTarjeta, guardarSuscripciones, cargarSuscripcionesEnResumen, guardarTotalesBanco } from '../services/tarjeta-store.js';
 import { deepClone } from '../utils/helpers.js';
 
 const AÑO = 2026;
@@ -53,6 +58,7 @@ export async function seedDemoIfEmpty() {
     // Demo ya abierta antes en este navegador: suma solo las compras con
     // tarjeta si todavía no estaban (una vez).
     if (!existente.demoTarjetas) await seedDemoTarjetas();
+    if (!existente.demoPasarReal) await seedDemoPasarReal();
     return false;
   }
   const rand = rng(20261228);
@@ -147,7 +153,30 @@ export async function seedDemoIfEmpty() {
   await dbPut('portfolio', cartera);
 
   await seedDemoTarjetas();
+  await seedDemoPasarReal();
   return true;
+}
+
+/**
+ * Suscripciones del mes con lo proyectado y todavía nada real, para probar la
+ * flecha → que pasa lo proyectado a real (y el "→ todo" de la categoría).
+ */
+async function seedDemoPasarReal() {
+  const hoy = new Date();
+  const key = hoy.getFullYear() === AÑO ? mesKey(MESES[hoy.getMonth()], AÑO) : mesKey('diciembre', AÑO);
+  const mes = await dbGet('months', key);
+  if (mes) {
+    if (!mes.egresos[3]) mes.egresos[3] = { items: [] };
+    let n = 0;
+    for (const [descripcion, proyectado] of [['Streaming (ficticio)', 12000], ['Música (ficticio)', 6000], ['Nube para fotos (ficticio)', 4000]]) {
+      if (mes.egresos[3].items.some(i => i.descripcion === descripcion)) continue;
+      mes.egresos[3].items.push({ id: `demo-pr-${++n}-${key}`, descripcion, proyectado, real: 0 });
+    }
+    await dbPut('months', mes);
+  }
+  const config = await dbGet('config', 'global');
+  config.demoPasarReal = true;
+  await dbPut('config', config);
 }
 
 /**
@@ -156,7 +185,6 @@ export async function seedDemoIfEmpty() {
  * del banco cargado, para probar la pantalla de resúmenes del mes.
  */
 async function seedDemoTarjetas() {
-  const { guardarCompraTarjeta, guardarSuscripciones, cargarSuscripcionesEnResumen, guardarTotalesBanco } = await import('../services/tarjeta-store.js');
   const config = await dbGet('config', 'global');
   config.mediosPago = [
     { id: 'mercadopago', label: 'Mercado Pago', icon: '💙', esTarjeta: false, esCuenta: true },
@@ -165,9 +193,7 @@ async function seedDemoTarjetas() {
     { id: 'debito', label: 'Transferencia / Débito', icon: '🏦', esTarjeta: false, esCuenta: true },
     { id: 'efectivo', label: 'Efectivo', icon: '💵', esTarjeta: false, esCuenta: false },
   ];
-  config.demoTarjetas = true;
   await dbPut('config', config);
-  const { aplicarMediosPago } = await import('../utils/constants.js');
   aplicarMediosPago(config.mediosPago);
 
   const iso = (f) => new Date(`${f}T12:00:00`).toISOString();
@@ -186,6 +212,10 @@ async function seedDemoTarjetas() {
   await guardarSuscripciones(subs);
   await cargarSuscripcionesEnResumen(subs, 'diciembre-2026');
   await guardarTotalesBanco('mastercard', 'diciembre-2026', { bancoPesos: 83500, bancoUSD: null });
+  // Marca al final: si algo falla a mitad de camino, se reintenta al reabrir.
+  const cfg = await dbGet('config', 'global');
+  cfg.demoTarjetas = true;
+  await dbPut('config', cfg);
 }
 
 /** Franja fija "MODO DEMO" arriba de todo. */

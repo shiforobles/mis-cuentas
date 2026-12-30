@@ -12,7 +12,7 @@ import {
   calcTotalMovimientosCapital, calcTotalPagosTarjeta
 } from '../services/calculations.js';
 import { getTransactionsForItem, deleteTransaction, saveTransaction, findDuplicatesFor } from '../services/transactions.js';
-import { pendienteDeItem, defaultPeriodo, buildItemInfo } from '../services/tx-helpers.js';
+import { pendienteDeItem, defaultPeriodo, buildItemInfo, puedePasarAReal, itemsParaPasarAReal } from '../services/tx-helpers.js';
 import { getProyectos } from '../services/projects.js';
 import { calcResumenesDelMes, calcComprometido, diferenciaConBanco, suscripcionesPendientes, diaCierreDe, fechaCierreDeResumen, textoCuota, pagoUSDenPesos } from '../services/tarjeta.js';
 import { getRegistrosResumenes, guardarTotalesBanco, pagarResumen, deshacerPagoResumen, getSuscripciones, cargarSuscripcionesEnResumen, cuotasDelGrupo, borrarCompraCompleta } from '../services/tarjeta-store.js';
@@ -455,13 +455,13 @@ function buildIncomeRowDOM(item) {
     if (colIndex === 2) {
       // Insert "Real" cell before horasSemanales
       const tdReal = createElement('td', { className: 'text-right' });
-      const displayReal = createElement('div', { className: 'editable-cell__display', style: { cursor: 'pointer', color: 'var(--color-info-text)' } }, [formatARS(item.real)]);
+      const displayReal = createElement('div', { className: 'editable-cell__display cell-real', style: { cursor: 'pointer', color: 'var(--color-info-text)' } }, [formatARS(item.real)]);
       displayReal.addEventListener('click', () => openTransactionModal(item, null, 'ingreso'));
       tdReal.appendChild(displayReal);
       tr.appendChild(tdReal);
     }
     const td = createElement('td', { className: f.className });
-    td.appendChild(buildEditableCell(
+    const cell = buildEditableCell(
       f.format(f.value),
       f.type,
       (val) => {
@@ -474,7 +474,8 @@ function buildIncomeRowDOM(item) {
         refreshAfterEdit();
       },
       f.type === 'number' ? item[f.field] : f.value
-    ));
+    );
+    td.appendChild(f.field === 'proyectado' ? conFlechaPasarAReal(cell, item, null, 'ingreso') : cell);
     tr.appendChild(td);
     colIndex++;
   }
@@ -766,12 +767,26 @@ function buildCategorySection(category, catData) {
     <tr>
       <th class="col-num">Nº</th>
       <th class="col-desc">Descripción</th>
-      <th class="col-amount text-right">Proyectado</th>
+      <th class="col-amount text-right"><span class="th-proyectado">Proyectado</span></th>
       <th class="col-amount text-right">Real</th>
       <th class="col-actions"></th>
     </tr>
   `;
   table.appendChild(thead);
+
+  // "→ todo": pasa a real, de una vez, los renglones de la categoría que
+  // siguen en $0 (por ejemplo, todas las suscripciones del mes).
+  if (admitePasarAReal(category)) {
+    const todoBtn = createElement('button', {
+      className: 'pasar-real-todo',
+      type: 'button',
+    }, ['→ todo']);
+    todoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pasarCategoriaAReal(category, section);
+    });
+    thead.querySelector('.th-proyectado').parentElement.appendChild(todoBtn);
+  }
   
   const tbody = createElement('tbody');
   catData.items.forEach((item, idx) => {
@@ -809,6 +824,7 @@ function buildCategorySection(category, catData) {
   body.appendChild(content);
   section.appendChild(header);
   section.appendChild(body);
+  actualizarBotonTodo(section, category.id);
   
   return section;
 }
@@ -833,9 +849,9 @@ function buildExpenseRowDOM(item, num, categoryId) {
   ));
   tr.appendChild(tdDesc);
   
-  // Proyectado
+  // Proyectado (+ flecha para pasarlo a real con un toque)
   const tdProy = createElement('td', { className: 'text-right' });
-  tdProy.appendChild(buildEditableCell(
+  const proyCell = buildEditableCell(
     formatARS(item.proyectado),
     'number',
     (val) => {
@@ -844,13 +860,17 @@ function buildExpenseRowDOM(item, num, categoryId) {
       refreshAfterEdit();
     },
     item.proyectado
-  ));
+  );
+  const category = CATEGORIAS_EGRESO.find(c => c.id === Number(categoryId));
+  tdProy.appendChild(admitePasarAReal(category)
+    ? conFlechaPasarAReal(proyCell, item, categoryId, 'egreso')
+    : proyCell);
   tr.appendChild(tdProy);
   
   // Real (no es inline editable, abre modal de transacciones)
   const tdReal = createElement('td', { className: 'text-right' });
   const displayReal = createElement('div', { 
-    className: 'editable-cell__display', 
+    className: 'editable-cell__display cell-real', 
     style: { cursor: 'pointer', color: 'var(--color-info-text)' } 
   }, [formatARS(item.real)]);
   displayReal.addEventListener('click', () => openTransactionModal(item, categoryId, 'egreso'));
@@ -1036,6 +1056,8 @@ function refreshAfterEdit() {
   updateEgresosTotal();
   // Actualizar badge total de ingresos
   updateIngresosTotal();
+  // Mostrar u ocultar las flechas "pasar a real" según cómo quedó cada renglón
+  actualizarFlechasPasarAReal();
 }
 
 function updateCategorySubtotals() {
@@ -1314,7 +1336,7 @@ async function guardarDesdeModal(item, categoryId, type, datos) {
 
 /** Relee el ítem de la base y actualiza el modal, la fila y los totales. */
 async function refrescarItemDesdeDB(item, categoryId, type) {
-  monthData = await dbGet('months', currentMonthKey);
+  await sincronizarRealesDesdeDB();
   const lista = type === 'ingreso' ? monthData.ingresos : (monthData.egresos[categoryId]?.items || []);
   const fresco = lista.find(i => i.id === item.id);
   item.real = fresco ? fresco.real : 0;
@@ -1325,12 +1347,176 @@ async function refrescarItemDesdeDB(item, categoryId, type) {
   if (total) total.textContent = `Total: ${formatARS(item.real)}`;
   renderTxProgress(item, categoryId, type);
   await loadTransactionsInModal(item, categoryId, type);
+  mostrarRealEnFila(item);
   refreshAfterEdit();
+}
+
+/** Escribe el real actualizado en la celda "Real" de la fila del ítem. */
+function mostrarRealEnFila(item) {
   const tr = document.querySelector(`tr[data-id="${item.id}"]`);
-  if (tr) {
-    const display = tr.querySelector('.editable-cell__display[style*="cursor: pointer"]');
-    if (display) display.textContent = formatARS(item.real);
+  const display = tr?.querySelector('.cell-real');
+  if (display) display.textContent = formatARS(item.real);
+}
+
+/**
+ * Trae de la base los `real` del mes (los calcula el sistema de
+ * transacciones) y los copia en los ítems que tiene la vista, SIN reemplazar
+ * los objetos: las filas guardan referencias a ellos, y reemplazarlos hacía
+ * que una edición posterior del proyectado en esa fila no se guardara.
+ */
+async function sincronizarRealesDesdeDB() {
+  const db = await dbGet('months', currentMonthKey);
+  if (!db || !monthData) return;
+  const ingById = new Map((db.ingresos || []).map(i => [i.id, i.real]));
+  for (const it of monthData.ingresos || []) {
+    if (ingById.has(it.id)) it.real = ingById.get(it.id);
   }
+  for (const [catId, cat] of Object.entries(db.egresos || {})) {
+    const mem = monthData.egresos?.[catId];
+    if (!mem?.items) continue;
+    const byId = new Map((cat.items || []).map(i => [i.id, i.real]));
+    for (const it of mem.items) {
+      if (byId.has(it.id)) it.real = byId.get(it.id);
+    }
+  }
+}
+
+// ─── PASAR LO PROYECTADO A REAL ─────────────────────────
+/*
+ * Cuando un gasto (o un ingreso) salió igual a lo previsto, la flecha → al
+ * lado del proyectado lo registra como real con un toque: crea el mismo
+ * movimiento que "Pagué lo que falta" del detalle (fecha de hoy si es el mes
+ * en curso; si es un mes pasado, el último día), así que cuenta igual que
+ * una carga a mano y se puede editar o borrar tocando Real.
+ *
+ * No aparece: en Inversión (hay que elegir a qué parte de la cartera va) ni en
+ * Pago de tarjetas (lo arma el resumen), en los débitos automáticos de Config
+ * (entran solos con el resumen de la tarjeta), en meses futuros, ni cuando ya
+ * hay algo real cargado.
+ */
+
+/** Categorías de gasto donde tiene sentido la flecha (no las transferencias). */
+function admitePasarAReal(category) {
+  return !!category && !category.esTransferencia;
+}
+
+/** ¿El mes que se está mirando es posterior al de hoy? */
+function esMesFuturo() {
+  const { min } = monthRange(currentMonthKey);
+  return min > toDateInputValue(new Date());
+}
+
+function ctxPasarAReal(categoryId) {
+  return {
+    categoryId,
+    suscripciones: configData?.suscripcionesTarjeta || [],
+    mesFuturo: esMesFuturo(),
+  };
+}
+
+/** Envuelve la celda del proyectado con la flecha → al costado. */
+function conFlechaPasarAReal(cell, item, categoryId, type) {
+  const wrap = createElement('div', { className: 'proy-con-flecha' });
+  wrap.appendChild(cell);
+  const btn = createElement('button', {
+    className: 'pasar-real',
+    type: 'button',
+    dataset: { itemId: item.id, categoryId: categoryId == null ? '' : String(categoryId), type },
+  }, ['→']);
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    btn.disabled = true;
+    const ok = await pasarItemAReal(item, categoryId, type);
+    btn.disabled = false;
+    if (ok) {
+      mostrarRealEnFila(item);
+      refreshAfterEdit();
+      showToast(`${item.descripcion || 'Renglón'}: ${formatARS(item.real)} pasado a Real`, 'success');
+    }
+  });
+  wrap.appendChild(btn);
+  actualizarFlecha(btn, item);
+  return wrap;
+}
+
+function actualizarFlecha(btn, item) {
+  const categoryId = btn.dataset.categoryId ? Number(btn.dataset.categoryId) : null;
+  const visible = puedePasarAReal(item, ctxPasarAReal(categoryId));
+  btn.hidden = !visible;
+  const label = `Pasar ${formatARS(item.proyectado)} a Real`;
+  btn.title = label;
+  btn.setAttribute('aria-label', `${label}${item.descripcion ? ` (${item.descripcion})` : ''}`);
+}
+
+function itemDeFlecha(btn) {
+  if (btn.dataset.type === 'ingreso') return (monthData.ingresos || []).find(i => i.id === btn.dataset.itemId);
+  return (monthData.egresos?.[btn.dataset.categoryId]?.items || []).find(i => i.id === btn.dataset.itemId);
+}
+
+function actualizarFlechasPasarAReal() {
+  $$('.pasar-real').forEach(btn => {
+    const item = itemDeFlecha(btn);
+    if (item) actualizarFlecha(btn, item);
+  });
+  $$('.collapsible[data-cat-id]').forEach(sec => actualizarBotonTodo(sec, Number(sec.dataset.catId)));
+}
+
+/** "→ todo" visible solo si hay 2 o más renglones para pasar. */
+function actualizarBotonTodo(section, categoryId) {
+  const btn = section.querySelector('.pasar-real-todo');
+  if (!btn) return;
+  const { items, total } = itemsParaPasarAReal(monthData.egresos?.[categoryId]?.items, ctxPasarAReal(categoryId));
+  btn.hidden = items.length < 2;
+  const label = `Pasar a Real los ${items.length} renglones que siguen en $0 (${formatARS(total)})`;
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+
+/**
+ * Registra el proyectado del ítem como real. Antes relee el mes de la base:
+ * si mientras tanto se cargó algo real (en otra pestaña o el teléfono), no lo
+ * duplica.
+ * @returns {Promise<boolean>} true si guardó
+ */
+async function pasarItemAReal(item, categoryId, type) {
+  await sincronizarRealesDesdeDB();
+  if (!puedePasarAReal(item, ctxPasarAReal(categoryId))) {
+    refreshAfterEdit();
+    mostrarRealEnFila(item);
+    showToast('Ese renglón ya tiene algo cargado en Real', 'info');
+    return false;
+  }
+  await saveTransaction({
+    mesId: currentMonthKey,
+    type,
+    categoryId,
+    itemId: item.id,
+    amount: Number(item.proyectado),
+    date: dateInputToISO(defaultDateForMonth(currentMonthKey)),
+    note: '',
+    periodo: type === 'ingreso' ? await periodoPropuesto(item) : null,
+  });
+  await sincronizarRealesDesdeDB();
+  return true;
+}
+
+/** "→ todo": pasa a real los renglones de la categoría que siguen en $0. */
+async function pasarCategoriaAReal(category, section) {
+  await sincronizarRealesDesdeDB();
+  const { items, total } = itemsParaPasarAReal(monthData.egresos?.[category.id]?.items, ctxPasarAReal(category.id));
+  if (!items.length) { refreshAfterEdit(); return; }
+  const nombres = items.map(i => i.descripcion || 'sin nombre').join(', ');
+  if (!(await confirmar(`¿Paso a Real lo proyectado de ${items.length} renglones de ${category.nombre} (${formatARS(total)})?\n\n${nombres}`, { ok: 'Pasar a Real' }))) return;
+  let n = 0;
+  for (const item of items) {
+    if (await pasarItemAReal(item, category.id, 'egreso')) {
+      mostrarRealEnFila(item);
+      n++;
+    }
+  }
+  refreshAfterEdit();
+  actualizarBotonTodo(section, category.id);
+  if (n) showToast(`${n} renglones de ${category.nombre} pasados a Real`, 'success');
 }
 
 async function loadTransactionsInModal(item, categoryId, type) {
