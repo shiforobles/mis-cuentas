@@ -193,7 +193,6 @@ async function seedDemoTarjetas() {
     { id: 'debito', label: 'Transferencia / Débito', icon: '🏦', esTarjeta: false, esCuenta: true },
     { id: 'efectivo', label: 'Efectivo', icon: '💵', esTarjeta: false, esCuenta: false },
   ];
-  config.demoTarjetas = true;
   await dbPut('config', config);
   aplicarMediosPago(config.mediosPago);
 
@@ -213,6 +212,10 @@ async function seedDemoTarjetas() {
   await guardarSuscripciones(subs);
   await cargarSuscripcionesEnResumen(subs, 'diciembre-2026');
   await guardarTotalesBanco('mastercard', 'diciembre-2026', { bancoPesos: 83500, bancoUSD: null });
+  // Marca al final: si algo falla a mitad de camino, se reintenta al reabrir.
+  const cfg = await dbGet('config', 'global');
+  cfg.demoTarjetas = true;
+  await dbPut('config', cfg);
 }
 
 /** Franja fija "MODO DEMO" arriba de todo. */
