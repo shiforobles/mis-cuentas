@@ -97,3 +97,81 @@
     width: 100%;
   }
 }
+
+/* --- PASAR LO PROYECTADO A REAL (flecha → al lado del proyectado) --- */
+.proy-con-flecha {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.proy-con-flecha > .editable-cell {
+  flex: 1;
+  min-width: 0;
+}
+
+.pasar-real,
+.pasar-real-todo {
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-info-text);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family);
+  line-height: 1;
+  transition: all var(--transition-fast);
+}
+
+.pasar-real {
+  width: 28px;
+  height: 28px;
+  font-size: 1rem;
+  /* Tenue pero siempre visible: en el teléfono no hay mouse para descubrirla */
+  opacity: 0.45;
+}
+
+tr:hover .pasar-real,
+.pasar-real:focus-visible {
+  opacity: 1;
+}
+
+.pasar-real:hover,
+.pasar-real-todo:hover {
+  background: var(--color-accent-subtle);
+  border-color: var(--color-accent);
+  opacity: 1;
+}
+
+.pasar-real:disabled {
+  opacity: 0.2;
+  cursor: wait;
+}
+
+.pasar-real[hidden],
+.pasar-real-todo[hidden] {
+  display: none;
+}
+
+.pasar-real-todo {
+  margin-left: var(--space-2);
+  padding: 2px 6px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  border-color: var(--color-border);
+  vertical-align: middle;
+}
+
+/* En pantallas táctiles, un poco más marcada y con área de toque más grande */
+@media (hover: none) {
+  .pasar-real {
+    opacity: 0.7;
+    width: 34px;
+    height: 34px;
+  }
+  .pasar-real-todo {
+    padding: 4px 8px;
+  }
+}

@@ -135,3 +135,50 @@ export function buildItemInfo(months) {
   }
   return map;
 }
+
+// ─── Pasar lo proyectado a real con un toque ────────────
+
+/**
+ * ¿El ítem es un débito automático cargado en Config? (mismo rubro y misma
+ * descripción, sin importar mayúsculas ni tildes). Esos entran solos con el
+ * resumen de la tarjeta, así que no se pasan a mano.
+ * @param {{descripcion?:string}} item
+ * @param {number|string|null} categoryId
+ * @param {Array} suscripciones - config.suscripcionesTarjeta
+ * @returns {boolean}
+ */
+export function esDebitoAutomatico(item, categoryId, suscripciones) {
+  if (categoryId == null) return false;
+  const desc = normalizarTexto(item?.descripcion);
+  if (!desc) return false;
+  return (suscripciones || []).some(s => s && s.activo !== false
+    && Number(s.categoryId) === Number(categoryId)
+    && normalizarTexto(s.descripcion) === desc);
+}
+
+/**
+ * ¿Se muestra la flecha para pasar el proyectado a real?
+ * Solo si hay proyectado, todavía no se cargó nada real, el mes no es futuro
+ * y no es un débito automático (que entra solo con el resumen de la tarjeta).
+ * @param {{proyectado?:number, real?:number, descripcion?:string}} item
+ * @param {{categoryId?:number|string|null, suscripciones?:Array, mesFuturo?:boolean}} [ctx]
+ * @returns {boolean}
+ */
+export function puedePasarAReal(item, ctx = {}) {
+  if (!item) return false;
+  if (ctx.mesFuturo) return false;
+  if ((Number(item.proyectado) || 0) <= 0) return false;
+  if ((Number(item.real) || 0) !== 0) return false;
+  return !esDebitoAutomatico(item, ctx.categoryId ?? null, ctx.suscripciones);
+}
+
+/**
+ * Los ítems de una categoría que el "→ todo" pasaría a real, y cuánto suman.
+ * @param {Array} items
+ * @param {Object} ctx - igual que puedePasarAReal
+ * @returns {{items:Array, total:number}}
+ */
+export function itemsParaPasarAReal(items, ctx = {}) {
+  const lista = (items || []).filter(i => puedePasarAReal(i, ctx));
+  return { items: lista, total: lista.reduce((s, i) => s + (Number(i.proyectado) || 0), 0) };
+}
