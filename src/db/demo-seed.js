@@ -7,7 +7,12 @@
  */
 
 import { dbGet, dbPut } from './database.js';
-import { MESES, CATEGORIAS_EGRESO, DISTRIBUCION_IDEAL, CARTERA_DEFAULT, mesKey } from '../utils/constants.js';
+import { MESES, CATEGORIAS_EGRESO, DISTRIBUCION_IDEAL, CARTERA_DEFAULT, mesKey, aplicarMediosPago } from '../utils/constants.js';
+// Importados de forma estática a propósito: con un import() dinámico de un
+// módulo que ya está en el paquete principal, el build (Vite 8) pedía los
+// nombres originales en vez de los abreviados y llegaban como undefined
+// ("c is not a function" al abrir la demo por primera vez).
+import { guardarCompraTarjeta, guardarSuscripciones, cargarSuscripcionesEnResumen, guardarTotalesBanco } from '../services/tarjeta-store.js';
 import { deepClone } from '../utils/helpers.js';
 
 const AÑO = 2026;
@@ -180,7 +185,6 @@ async function seedDemoPasarReal() {
  * del banco cargado, para probar la pantalla de resúmenes del mes.
  */
 async function seedDemoTarjetas() {
-  const { guardarCompraTarjeta, guardarSuscripciones, cargarSuscripcionesEnResumen, guardarTotalesBanco } = await import('../services/tarjeta-store.js');
   const config = await dbGet('config', 'global');
   config.mediosPago = [
     { id: 'mercadopago', label: 'Mercado Pago', icon: '💙', esTarjeta: false, esCuenta: true },
@@ -191,7 +195,6 @@ async function seedDemoTarjetas() {
   ];
   config.demoTarjetas = true;
   await dbPut('config', config);
-  const { aplicarMediosPago } = await import('../utils/constants.js');
   aplicarMediosPago(config.mediosPago);
 
   const iso = (f) => new Date(`${f}T12:00:00`).toISOString();
